@@ -1,5 +1,4 @@
 import express from "express";
-import { createServer as createViteServer } from "vite";
 import path from "path";
 import mysql from "mysql2/promise";
 import dotenv from "dotenv";
@@ -24,10 +23,16 @@ try {
   console.log("Firebase Admin could not be initialized:", e);
 }
 
-// Ensure uploads directory exists
-const UPLOADS_DIR = path.join(process.cwd(), "uploads");
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+const IS_VERCEL = Boolean(process.env.VERCEL);
+// Ensure uploads directory exists (use /tmp/uploads on Vercel's read-only filesystem)
+const BUNDLED_UPLOADS_DIR = path.join(process.cwd(), "uploads");
+const UPLOADS_DIR = IS_VERCEL ? path.join("/tmp", "uploads") : BUNDLED_UPLOADS_DIR;
+try {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+} catch (e) {
+  console.warn("Could not initialize uploads directory:", e);
 }
 
 function processBase64Image(base64Str: any): any {
@@ -52,13 +57,15 @@ function processBase64Image(base64Str: any): any {
   }
 }
 
-async function startServer() {
+export async function createApp() {
   const app = express();
-  const PORT = 3000;
 
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
   app.use('/uploads', express.static(UPLOADS_DIR));
+  if (BUNDLED_UPLOADS_DIR !== UPLOADS_DIR && fs.existsSync(BUNDLED_UPLOADS_DIR)) {
+    app.use('/uploads', express.static(BUNDLED_UPLOADS_DIR));
+  }
 
   // MySQL Connection Pool (Lazy initialization)
   let pool: mysql.Pool | null = null;
@@ -2967,8 +2974,16 @@ async function startServer() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp();
+  const PORT = parseInt(process.env.PORT || "3000", 10);
+
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -2987,4 +3002,6 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!IS_VERCEL) {
+  startServer();
+}
