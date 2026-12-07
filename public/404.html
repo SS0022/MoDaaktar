@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>404 — Page not found | MoDaaktar</title>
+<style>
+  :root { --primary:#0B4D8F; --success:#7AAF34; --text:#0F172A; --muted:#64748B; --border:#E2E8F0; --bg:#F8FAFC; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:"Ubuntu","Noto Sans Oriya",ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text);
+         min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:24px; text-align:center; }
+  .icon { width:80px; height:80px; border-radius:24px; background:rgba(11,77,143,.08); display:flex; align-items:center; justify-content:center; font-size:36px; margin-bottom:20px; }
+  .code { font-size:96px; font-weight:900; letter-spacing:-.05em; line-height:1; color:rgba(11,77,143,.10); }
+  h1 { font-size:22px; font-weight:700; margin-top:12px; }
+  p.desc { font-size:13px; color:var(--muted); margin-top:8px; max-width:380px; line-height:1.6; }
+  .path { display:inline-block; margin-top:16px; padding:6px 12px; border-radius:8px; background:#F1F5F9; border:1px solid var(--border);
+          font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:var(--muted); max-width:90%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  nav { margin-top:32px; display:flex; flex-wrap:wrap; gap:8px; justify-content:center; }
+  a.btn { display:inline-flex; align-items:center; justify-content:center; height:44px; padding:0 24px; border-radius:12px;
+          font-size:12px; font-weight:700; text-decoration:none; transition:transform .1s, background .2s; }
+  a.btn:active { transform:scale(.96); }
+  .btn-primary { background:var(--primary); color:#fff; box-shadow:0 1px 2px rgba(11,77,143,.2); }
+  .btn-primary:hover { background:#093d72; }
+  .btn-ghost { background:#fff; color:var(--text); border:1px solid var(--border); }
+  .btn-ghost:hover { background:#F8FAFC; }
+  .back { margin-top:16px; font-size:12px; color:var(--muted); text-decoration:underline; text-underline-offset:4px; }
+  .back:hover { color:var(--primary); }
+</style>
+</head>
+<body>
+  <div class="icon" aria-hidden="true">🧭</div>
+  <div class="code">404</div>
+  <h1>Page not found</h1>
+  <p class="desc">The page you're looking for may have been moved, renamed, or never existed. Check the address, or use the links below to find your way.</p>
+  <span class="path" id="requested-path"></span>
+  <nav aria-label="Quick links">
+    <a class="btn btn-primary" href="/home">Go to Home</a>
+    <a class="btn btn-ghost" href="/listing">Find Caregivers</a>
+    <a class="btn btn-ghost" href="/login">Login</a>
+    <a class="btn btn-ghost" href="/admin">Admin</a>
+  </nav>
+  <a class="back" href="javascript:history.back()">← Go back to the previous page</a>
+  <script>document.getElementById('requested-path').textContent = window.location.pathname;</script>
+</body>
+</html>

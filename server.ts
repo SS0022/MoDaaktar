@@ -11,9 +11,13 @@ import { GoogleGenAI } from "@google/genai";
 dotenv.config({ override: true });
 
 try {
-  const serviceAccount = JSON.parse(
-    fs.readFileSync(path.join(process.cwd(), "serviceAccountKey.json"), "utf-8")
-  );
+  // Prefer the FIREBASE_SERVICE_ACCOUNT env var (raw JSON) so the private key
+  // never has to live in the repo; fall back to the local file for dev.
+  const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT
+    ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)
+    : JSON.parse(
+        fs.readFileSync(path.join(process.cwd(), "serviceAccountKey.json"), "utf-8")
+      );
   if (!admin.apps.length) {
     admin.initializeApp({
       credential: admin.credential.cert(serviceAccount)
@@ -151,6 +155,23 @@ export async function createApp() {
   const app = express();
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  // CORS: comma-separated list of allowed origins (e.g. https://modaaktar.in). Unset = allow any.
+  const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && (ALLOWED_ORIGINS.length === 0 || ALLOWED_ORIGINS.includes(origin))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
   app.use('/uploads', express.static(UPLOADS_DIR));
   if (BUNDLED_UPLOADS_DIR !== UPLOADS_DIR && fs.existsSync(BUNDLED_UPLOADS_DIR)) {
     app.use('/uploads', express.static(BUNDLED_UPLOADS_DIR));
@@ -304,7 +325,9 @@ export async function createApp() {
       const token = signToken({ role: 'admin', email: admin.email }, 12 * 60 * 60 * 1000);
       res.cookie('admin_session', token, {
         httpOnly: true,
-        sameSite: 'lax',
+        // SameSite=None lets the cookie travel cross-origin once the API and
+        // the static site are served from different hosts.
+        sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
         secure: process.env.NODE_ENV === 'production',
         maxAge: 12 * 60 * 60 * 1000,
         path: '/'
@@ -4905,6 +4928,30 @@ export async function createApp() {
       await pool.query("DELETE FROM md_backups WHERE id = ?", [id]);
       res.json({ status: "success", message: "Backup record purged from registry." });
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
+  });
+
+  // API catch-all: meaningful JSON 404 for unknown API routes
+  // (must come after all routes, before the SPA static fallback)
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      status: 'error',
+      error: 'Not Found',
+      message: `API route ${req.method} ${req.originalUrl} does not exist. Check the endpoint path and method.`,
+    });
+  });
+
+  // Central error handler: meaningful JSON 500s for unhandled errors
+  app.use((err: any, req: any, res: any, _next: any) => {
+    console.error('Unhandled server error:', req?.method, req?.originalUrl, err);
+    if (res.headersSent) return _next(err);
+    const isProd = process.env.NODE_ENV === 'production';
+    res.status(err?.status || 500).json({
+      status: 'error',
+      error: err?.status === 413 ? 'Payload Too Large' : 'Internal Server Error',
+      message: isProd
+        ? 'Something went wrong on our side while processing your request. Please try again shortly — if it keeps happening, contact support.'
+        : String(err?.message || err),
+    });
   });
 
   return app;

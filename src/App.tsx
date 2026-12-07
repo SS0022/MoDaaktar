@@ -22,20 +22,20 @@ import BeneficiaryProfile from '@/src/components/organisms/BeneficiaryProfile';
 import CaregiverProfile from '@/src/components/organisms/CaregiverProfile';
 import { OrgProvider, useOrg } from '@/src/contexts/OrgContext';
 import { LangProvider } from '@/src/i18n';
-import { Button } from '@/src/components/atoms/Components';
 import PreloaderScreen from '@/src/components/atoms/Preloader';
+import { NotFoundPage, ServerErrorPage } from '@/src/components/organisms/ErrorPages';
 
-class ErrorBoundary extends React.Component<{ children: ReactNode }, { hasError: boolean }> {
+class ErrorBoundary extends React.Component<{ children: ReactNode }, { hasError: boolean; error?: Error }> {
   declare props: { children: ReactNode };
-  declare state: { hasError: boolean };
+  declare state: { hasError: boolean; error?: Error };
 
   constructor(props: { children: ReactNode }) {
     super(props);
     this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError() {
-    return { hasError: true };
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, error };
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
@@ -44,36 +44,10 @@ class ErrorBoundary extends React.Component<{ children: ReactNode }, { hasError:
 
   render() {
     if (this.state.hasError) {
-      return (
-        <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-5 p-8 text-center">
-          <div className="w-16 h-16 bg-emergency/10 rounded-2xl flex items-center justify-center">
-            <span className="text-2xl">⚠️</span>
-          </div>
-          <div>
-            <h1 className="font-heading text-xl font-bold text-slate-900">Something went wrong</h1>
-            <p className="text-xs text-slate-500 mt-1">An unexpected error occurred. Please try reloading the page.</p>
-          </div>
-          <Button onClick={() => window.location.reload()} className="h-11 px-6 rounded-xl text-xs font-bold">
-            Reload
-          </Button>
-        </div>
-      );
+      return <ServerErrorPage error={this.state.error} />;
     }
     return this.props.children;
   }
-}
-
-function NotFound() {
-  return (
-    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-4 p-8 text-center">
-      <p className="text-5xl font-black text-slate-200 tracking-tighter">404</p>
-      <h1 className="font-heading text-xl font-bold text-slate-900">Page not found</h1>
-      <p className="text-xs text-slate-500">The page you are looking for doesn't exist or was moved.</p>
-      <Button onClick={() => (window.location.href = '/home')} className="h-11 px-6 rounded-xl text-xs font-bold">
-        Go to Home
-      </Button>
-    </div>
-  );
 }
 
 function RequireProfile({ role, children }: { role: 'BENEFICIARY' | 'CAREGIVER', children: ReactNode }) {
@@ -116,7 +90,7 @@ export default function App() {
                 <Route path="/admin" element={<AdminLogin />} />
                 <Route path="/admin/verify" element={<AdminPanel />} />
                 <Route path="/login" element={<LoginScreen />} />
-                <Route path="*" element={<NotFound />} />
+                <Route path="*" element={<NotFoundPage />} />
               </Routes>
             </AppLayout>
           </ErrorBoundary>
