@@ -1,0 +1,217 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="780" viewBox="0 0 1080 780" font-family="Segoe UI, Inter, Arial, sans-serif">
+  <defs>
+    <linearGradient id="railGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#123a63"/>
+      <stop offset="1" stop-color="#1d5a8f"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#0f172a" flood-opacity="0.10"/>
+    </filter>
+    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <clipPath id="avatarClip"><rect x="0" y="0" width="96" height="96" rx="20"/></clipPath>
+  </defs>
+
+  <!-- page background -->
+  <rect width="1080" height="780" fill="#eef2f7"/>
+
+  <!-- main card -->
+  <rect x="20" y="18" width="1040" height="744" rx="20" fill="#ffffff" filter="url(#cardShadow)"/>
+
+  <!-- ===== LEFT IDENTITY RAIL ===== -->
+  <rect x="20" y="18" width="240" height="744" rx="20" fill="url(#railGrad)"/>
+  <rect x="244" y="18" width="16" height="744" fill="#ffffff"/>
+  <path d="M20 38 a20 20 0 0 1 20-20 h200 a20 20 0 0 1 20 20 v704 a20 20 0 0 1 -20 20 h-200 a20 20 0 0 1 -20-20 Z" fill="url(#railGrad)"/>
+
+  <!-- rail content -->
+  <text x="52" y="66" fill="#9fc3e8" font-size="11" font-weight="700" letter-spacing="2">BENEFICIARY</text>
+  <text x="52" y="92" fill="#ffffff" font-size="20" font-weight="700">Edit Profile</text>
+
+  <!-- avatar -->
+  <g transform="translate(92,130)">
+    <rect x="0" y="0" width="96" height="96" rx="20" fill="#dbe7f3"/>
+    <g clip-path="url(#avatarClip)">
+      <rect width="96" height="96" fill="#c9dcf0"/>
+      <!-- simple person illustration -->
+      <circle cx="48" cy="36" r="20" fill="#f0c9a8"/>
+      <path d="M14 96 C14 68 30 60 48 60 C66 60 82 68 82 96 Z" fill="#2b6cb0"/>
+      <path d="M30 22 C30 8 66 8 66 22 L66 34 C66 44 58 50 48 50 C38 50 30 44 30 34 Z" fill="#3b2a1e"/>
+    </g>
+    <!-- edit pencil badge -->
+    <circle cx="82" cy="82" r="16" fill="#3b82f6" filter="url(#softShadow)"/>
+    <path d="M76 88 l2.5-6 3.5 3.5 Z M79.5 81 l4-4 3.5 3.5 -4 4 Z" fill="#ffffff"/>
+  </g>
+
+  <text x="140" y="252" fill="#ffffff" font-size="15" font-weight="700" text-anchor="middle">Dr. Namita Dash</text>
+  <text x="140" y="272" fill="#9fc3e8" font-size="11" text-anchor="middle">+91 66666 66666</text>
+
+  <!-- status chips -->
+  <g font-size="10" font-weight="700">
+    <rect x="52" y="292" width="76" height="24" rx="12" fill="#22c55e"/>
+    <text x="90" y="308" fill="#ffffff" text-anchor="middle">ACTIVE</text>
+    <rect x="136" y="292" width="92" height="24" rx="12" fill="#ffffff" fill-opacity="0.15"/>
+    <text x="182" y="308" fill="#cfe4f7" text-anchor="middle">ID #B-0042</text>
+  </g>
+
+  <!-- rail mini info -->
+  <g font-size="11">
+    <text x="52" y="352" fill="#9fc3e8">BLOOD GROUP</text>
+    <text x="52" y="370" fill="#ffffff" font-weight="700" font-size="13">AB+</text>
+    <text x="52" y="400" fill="#9fc3e8">AGE</text>
+    <text x="52" y="418" fill="#ffffff" font-weight="700" font-size="13">18 yrs</text>
+    <text x="52" y="448" fill="#9fc3e8">CITY</text>
+    <text x="52" y="466" fill="#ffffff" font-weight="700" font-size="13">Bhubaneswar</text>
+  </g>
+
+  <!-- rail footer note -->
+  <rect x="40" y="660" width="200" height="64" rx="12" fill="#ffffff" fill-opacity="0.08"/>
+  <text x="56" y="686" fill="#cfe4f7" font-size="10">Profile completion</text>
+  <rect x="56" y="696" width="168" height="6" rx="3" fill="#ffffff" fill-opacity="0.2"/>
+  <rect x="56" y="696" width="138" height="6" rx="3" fill="#4ade80"/>
+
+  <!-- ===== HEADER ROW (right area) ===== -->
+  <g transform="translate(268,0)">
+    <circle cx="60" cy="70" r="5" fill="#1d4ed8"/>
+    <text x="74" y="76" fill="#0f172a" font-size="15" font-weight="800" letter-spacing="1">EDIT BENEFICIARY</text>
+
+    <!-- Active toggle -->
+    <rect x="820" y="52" width="46" height="26" rx="13" fill="#1d4ed8"/>
+    <circle cx="853" cy="65" r="10" fill="#ffffff"/>
+    <path d="M849 65 l3 3 5-6" stroke="#1d4ed8" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <text x="878" y="70" fill="#334155" font-size="12" font-weight="600">Active</text>
+    <!-- close -->
+    <g transform="translate(986,58)">
+      <path d="M0 0 L14 14 M14 0 L0 14" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </g>
+
+  <!-- ===== SECTION 1: PERSONAL DETAILS ===== -->
+  <g transform="translate(268,108)">
+    <rect x="0" y="0" width="772" height="168" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
+    <g transform="translate(16,14)">
+      <rect x="0" y="0" width="26" height="26" rx="8" fill="#1d4ed8" fill-opacity="0.1"/>
+      <circle cx="13" cy="9" r="4.5" fill="#1d4ed8"/>
+      <path d="M4 22 C4 15 8 13 13 13 C18 13 22 15 22 22" fill="#1d4ed8"/>
+      <text x="36" y="18" fill="#0f172a" font-size="12" font-weight="700">Personal Details</text>
+      <text x="146" y="18" fill="#94a3b8" font-size="10">Basic identity information</text>
+    </g>
+
+    <!-- row 1: Title / First / Last -->
+    <g transform="translate(16,56)">
+      <text x="0" y="0" fill="#475569" font-size="11" font-weight="600">Title <tspan fill="#ef4444">*</tspan></text>
+      <rect x="0" y="8" width="110" height="40" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="14" y="33" fill="#0f172a" font-size="13">Dr.</text>
+      <path d="M88 24 l6 7 6-7" stroke="#64748b" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+      <text x="134" y="0" fill="#475569" font-size="11" font-weight="600">First Name <tspan fill="#ef4444">*</tspan></text>
+      <rect x="134" y="8" width="284" height="40" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="148" y="33" fill="#0f172a" font-size="13">Namita</text>
+
+      <text x="442" y="0" fill="#475569" font-size="11" font-weight="600">Last Name <tspan fill="#ef4444">*</tspan></text>
+      <rect x="442" y="8" width="298" height="40" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="456" y="33" fill="#0f172a" font-size="13">Dash</text>
+    </g>
+
+    <!-- row 2: Gender / DOB / Blood -->
+    <g transform="translate(16,116)">
+      <text x="0" y="0" fill="#475569" font-size="11" font-weight="600">Gender <tspan fill="#ef4444">*</tspan></text>
+      <rect x="0" y="8" width="228" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="14" y="31" fill="#0f172a" font-size="13">Male</text>
+      <path d="M206 20 l6 7 6-7" stroke="#64748b" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+      <text x="252" y="0" fill="#475569" font-size="11" font-weight="600">Date of Birth <tspan fill="#ef4444">*</tspan></text>
+      <rect x="252" y="8" width="260" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="266" y="20" width="14" height="14" rx="3" fill="none" stroke="#64748b" stroke-width="1.5"/>
+      <line x1="266" y1="25" x2="280" y2="25" stroke="#64748b" stroke-width="1.5"/>
+      <text x="290" y="31" fill="#0f172a" font-size="13">10 Dec 2007</text>
+
+      <text x="536" y="0" fill="#475569" font-size="11" font-weight="600">Blood Group <tspan fill="#ef4444">*</tspan></text>
+      <rect x="536" y="8" width="220" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <path d="M550 20 c0 5 3 8 7 8 s7 -3 7 -8 c0 -4 -7 -10 -7 -10 s-7 6 -7 10 Z" fill="#ef4444" fill-opacity="0.8"/>
+      <text x="572" y="31" fill="#0f172a" font-size="13">AB+</text>
+      <path d="M734 20 l6 7 6-7" stroke="#64748b" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+    </g>
+  </g>
+
+  <!-- ===== SECTION 2: CONTACT DETAILS ===== -->
+  <g transform="translate(268,296)">
+    <rect x="0" y="0" width="772" height="106" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
+    <g transform="translate(16,14)">
+      <rect x="0" y="0" width="26" height="26" rx="8" fill="#1d4ed8" fill-opacity="0.1"/>
+      <rect x="7" y="6" width="12" height="15" rx="3" fill="none" stroke="#1d4ed8" stroke-width="1.6"/>
+      <text x="36" y="18" fill="#0f172a" font-size="12" font-weight="700">Contact Details</text>
+      <text x="140" y="18" fill="#94a3b8" font-size="10">How we reach you</text>
+    </g>
+
+    <g transform="translate(16,56)">
+      <text x="0" y="0" fill="#475569" font-size="11" font-weight="600">Contact Mobile <tspan fill="#ef4444">*</tspan></text>
+      <rect x="0" y="8" width="240" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="4" y="12" width="44" height="28" rx="7" fill="#eff6ff"/>
+      <text x="26" y="31" fill="#1d4ed8" font-size="11" font-weight="700" text-anchor="middle">+91</text>
+      <text x="60" y="31" fill="#0f172a" font-size="13">6666666666</text>
+
+      <text x="264" y="0" fill="#475569" font-size="11" font-weight="600">WhatsApp No</text>
+      <rect x="264" y="8" width="240" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="268" y="12" width="44" height="28" rx="7" fill="#f0fdf4"/>
+      <text x="290" y="31" fill="#16a34a" font-size="11" font-weight="700" text-anchor="middle">+91</text>
+      <text x="324" y="31" fill="#94a3b8" font-size="13">10 digit WhatsApp</text>
+
+      <text x="528" y="0" fill="#475569" font-size="11" font-weight="600">Email Address</text>
+      <rect x="528" y="8" width="228" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="542" y="20" width="14" height="11" rx="2" fill="none" stroke="#64748b" stroke-width="1.4"/>
+      <path d="M542 20 l7 5 7 -5" stroke="#64748b" stroke-width="1.4" fill="none"/>
+      <text x="566" y="31" fill="#0f172a" font-size="12">isolutionindia@gmail.com</text>
+    </g>
+  </g>
+
+  <!-- ===== SECTION 3: ADDRESS ===== -->
+  <g transform="translate(268,422)">
+    <rect x="0" y="0" width="772" height="196" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
+    <g transform="translate(16,14)">
+      <rect x="0" y="0" width="26" height="26" rx="8" fill="#1d4ed8" fill-opacity="0.1"/>
+      <path d="M13 3 C8.6 3 5 6.6 5 11 C5 16.5 13 23 13 23 C13 23 21 16.5 21 11 C21 6.6 17.4 3 13 3 Z" fill="none" stroke="#1d4ed8" stroke-width="1.6"/>
+      <circle cx="13" cy="11" r="3" fill="#1d4ed8"/>
+      <text x="36" y="18" fill="#0f172a" font-size="12" font-weight="700">Address</text>
+      <text x="94" y="18" fill="#94a3b8" font-size="10">Residential location</text>
+    </g>
+
+    <g transform="translate(16,56)">
+      <text x="0" y="0" fill="#475569" font-size="11" font-weight="600">Area Pincode <tspan fill="#ef4444">*</tspan></text>
+      <rect x="0" y="8" width="160" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <path d="M14 20 c-3 0 -5 2.4 -5 5.4 C9 30 16 37 16 37 s7 -7 7 -11.6 C23 22.4 21 20 18 20 Z" fill="none" stroke="#64748b" stroke-width="1.4" transform="translate(0,-4)"/>
+      <text x="34" y="31" fill="#0f172a" font-size="13">751006</text>
+
+      <text x="184" y="0" fill="#475569" font-size="11" font-weight="600">City</text>
+      <rect x="184" y="8" width="180" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="198" y="31" fill="#0f172a" font-size="13">NAYAPALLI</text>
+
+      <text x="388" y="0" fill="#475569" font-size="11" font-weight="600">District</text>
+      <rect x="388" y="8" width="180" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="402" y="31" fill="#0f172a" font-size="13">KHORDHA</text>
+
+      <text x="592" y="0" fill="#475569" font-size="11" font-weight="600">State / Province</text>
+      <rect x="592" y="8" width="164" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="606" y="31" fill="#0f172a" font-size="13">ODISHA</text>
+    </g>
+
+    <g transform="translate(16,122)">
+      <text x="0" y="0" fill="#475569" font-size="11" font-weight="600">Residential Address <tspan fill="#ef4444">*</tspan></text>
+      <rect x="0" y="8" width="756" height="52" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="14" y="38" fill="#0f172a" font-size="13">208, Hari Bharati Niwas, Sarala Nagar, Laxmi Sagar</text>
+    </g>
+  </g>
+
+  <!-- ===== FOOTER ACTION BAR ===== -->
+  <rect x="268" y="646" width="772" height="76" rx="14" fill="#ffffff" stroke="#e2e8f0" filter="url(#softShadow)"/>
+  <text x="292" y="690" fill="#94a3b8" font-size="11">Fields marked <tspan fill="#ef4444" font-weight="700">*</tspan> are required</text>
+  <rect x="700" y="668" width="104" height="38" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="752" y="692" fill="#334155" font-size="12" font-weight="700" text-anchor="middle">Cancel</text>
+  <rect x="818" y="668" width="198" height="38" rx="12" fill="#1d4ed8" filter="url(#softShadow)"/>
+  <path d="M842 681 l4 -4 4 4 -4 4 Z M847 676 l4 -4 4 4 -4 4 Z" fill="#ffffff" transform="translate(-4,4)"/>
+  <text x="928" y="692" fill="#ffffff" font-size="12" font-weight="700" text-anchor="middle">Update Beneficiary</text>
+
+  <!-- annotation label -->
+  <rect x="268" y="24" width="196" height="26" rx="13" fill="#1d4ed8" fill-opacity="0.08"/>
+  <text x="366" y="41" fill="#1d4ed8" font-size="11" font-weight="800" text-anchor="middle">IDEA A — IDENTITY RAIL</text>
+</svg>

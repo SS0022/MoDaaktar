@@ -1,0 +1,4 @@
+MoDaaktar backup created: Sun Dec  6 18:42:28 IST 2026
+Database: client_modaaktar (full dump with drop-table statements: client_modaaktar.sql)
+Restore DB: mysql -u root < client_modaaktar.sql
+Contents: src/, server.ts, configs, api/, public/, uploads/ (all uploaded images)

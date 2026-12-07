@@ -1,0 +1,6 @@
+{
+  "name": "MoDaaktar",
+  "description": "Hyperlocal healthcare discovery platform for Odisha. Find doctors, hospitals, ambulances, and more near you.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["discovery", "healthcare", "real-time"]
+}
