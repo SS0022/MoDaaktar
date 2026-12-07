@@ -201,7 +201,10 @@ function BackupRestoreManager({ showConfirm, showAlert }: { showConfirm: any, sh
                 const legacy = !backup.has_content;
                 return (
                   <tr key={backup.id} className="hover:bg-slate-50/70 transition-all group">
-                    <td className="px-5 py-3 font-mono text-primary" title={backup.filename}>{backup.filename}</td>
+                    <td className="px-5 py-3 font-mono text-primary" title={backup.filename}>
+                      <span className="block max-w-[220px] truncate">{backup.filename}</span>
+                      {backup.type === 'auto' && <Badge variant="neutral" className="mt-1">auto-safety</Badge>}
+                    </td>
                     <td className="px-4 py-3">{legacy ? <span className="text-slate-400" title="Size unknown — created before file storage existed">—</span> : backup.size}</td>
                     <td className="px-4 py-3 whitespace-nowrap">{formatDateTime(backup.created_at)}</td>
                     <td className="px-4 py-3">

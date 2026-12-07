@@ -4973,6 +4973,25 @@ export async function createApp() {
       if (!rows || rows.length === 0) return res.status(404).json({ status: "error", message: "Backup not found" });
       if (!rows[0].content) return res.status(400).json({ status: "error", message: "This backup has no stored content (legacy record) and cannot be restored. Create a new snapshot first." });
 
+      // Safety net: snapshot the CURRENT state first. DDL statements cannot be
+      // rolled back, so if the restore fails halfway the admin can restore
+      // this auto-snapshot to recover.
+      try {
+        const safetyContent = await generateSqlDump(pool);
+        const safetyName = `pre-restore-safety-${new Date().toISOString().replace(/[:.]/g, '-')}.sql`;
+        const safetyBytes = Buffer.byteLength(safetyContent, 'utf8');
+        const safetySize = safetyBytes >= 1024 * 1024
+          ? (safetyBytes / (1024 * 1024)).toFixed(2) + ' MB'
+          : (safetyBytes / 1024).toFixed(1) + ' KB';
+        await pool.query(
+          "INSERT INTO md_backups (filename, size, type, status, content) VALUES (?, ?, 'auto', 'success', ?)",
+          [safetyName, safetySize, safetyContent]
+        );
+      } catch (safetyError) {
+        console.error('Pre-restore safety snapshot failed — aborting restore:', safetyError);
+        return res.status(500).json({ status: "error", message: "Could not create the pre-restore safety snapshot. Restore aborted for your safety. Check database permissions/disk space." });
+      }
+
       // Strip '--' comment lines from each chunk first (a comment line can
       // prefix a real statement, e.g. "-- Table: x\nDROP TABLE ..."), then
       // drop empty chunks.
