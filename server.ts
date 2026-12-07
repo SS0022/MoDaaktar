@@ -4911,7 +4911,10 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      const [rows]: any = await pool.query(`SELECT id, filename, size, type, status, created_at FROM md_backups ORDER BY created_at DESC`);
+      const [rows]: any = await pool.query(
+        `SELECT id, filename, size, type, status, created_at, (content IS NOT NULL) AS has_content
+         FROM md_backups ORDER BY created_at DESC`
+      );
       res.json({ status: "success", data: rows });
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
