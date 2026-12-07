@@ -2,7 +2,7 @@
  * BackupRestoreManager — database backup download and restore upload.
  */
 import { useState, useEffect, useMemo, useRef, FormEvent, ChangeEvent, FC, Fragment } from 'react';
-import { HardDrive, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
+import { HardDrive, RotateCcw, ShieldCheck, Trash2, Download } from 'lucide-react';
 import { History } from 'lucide-react';
 import * as Icons from 'lucide-react';
 import Papa from 'papaparse';
@@ -48,10 +48,34 @@ function BackupRestoreManager({ showConfirm, showAlert }: { showConfirm: any, sh
     setProcessing(false);
   };
 
+  const downloadBackup = async (backup: any) => {
+    try {
+      const res = await fetch(`/api/backups/download/${backup.id}`);
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        showAlert('Download Failed', json.message || 'Could not download this backup.', 'danger');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = backup.filename || 'modaaktar-backup.sql';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showAlert('Download Started', `${a.download} is being saved to your computer.`, 'success');
+    } catch (e) {
+      console.error(e);
+      showAlert('Error', 'Network fault during download.', 'danger');
+    }
+  };
+
   const restoreBackup = async (id: number) => {
     showConfirm(
       'System Restore',
-      'WARNING: Restoring will overwrite existing relational state with the snapshot data. Continue?',
+      'WARNING: Restoring will DROP and recreate all tables, replacing ALL current data with this snapshot. Continue?',
       async () => {
         setProcessing(true);
         try {
@@ -152,6 +176,16 @@ function BackupRestoreManager({ showConfirm, showAlert }: { showConfirm: any, sh
                   </td>
                   <td className="px-5 py-3 text-right">
                     <div className="flex items-center justify-end gap-2">
+                      <Button
+                        type="button"
+                        onClick={() => downloadBackup(backup)}
+                        disabled={processing}
+                        variant="primary" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-2xs"
+                        title="Download .sql file"
+                      >
+                        <Download className="w-3 h-3" />
+                        Download
+                      </Button>
                       <Button
                         type="button"
                         onClick={() => restoreBackup(backup.id)}

@@ -4843,11 +4843,75 @@ export async function createApp() {
   });
 
   // Backups
+  // ---- Database backups -------------------------------------------------
+  // Backups are real SQL dumps stored in the md_backups.content column of
+  // the remote MySQL database. Rationale: on Vercel serverless the
+  // filesystem is ephemeral (/tmp), so durable backup storage must live in
+  // the database itself. Locally (XAMPP) the same mechanism is used for
+  // parity.
+
+  const escIdent = (v: string) => '`' + String(v).replace(/`/g, '``') + '`';
+  const escVal = (v: any): string => {
+    if (v === null || v === undefined) return 'NULL';
+    if (typeof v === 'number' || typeof v === 'bigint') return String(v);
+    if (typeof v === 'boolean') return v ? '1' : '0';
+    if (v instanceof Date) return `'${v.toISOString().slice(0, 19).replace('T', ' ')}'`;
+    if (Buffer.isBuffer(v)) return `X'${v.toString('hex').toUpperCase()}'`;
+    const s = String(v)
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n')
+      .replace(/\t/g, '\\t')
+      .replace(/\0/g, '\\0')
+      .replace(/\x1a/g, '\\Z');
+    return `'${s}'`;
+  };
+
+  // md_backups.content was added after the original table schema — add it
+  // lazily if the deployment predates it.
+  const ensureBackupContentColumn = async (mysqlPool: mysql.Pool) => {
+    const [cols]: any = await mysqlPool.query(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'md_backups' AND COLUMN_NAME = 'content'`,
+      [process.env.MYSQL_DATABASE]
+    );
+    if (!cols || cols.length === 0) {
+      await mysqlPool.query('ALTER TABLE md_backups ADD COLUMN content LONGTEXT NULL');
+    }
+  };
+
+  // Generate a full SQL dump of every table except md_backups itself
+  // (excluding it prevents dumps from recursively containing dumps).
+  const generateSqlDump = async (mysqlPool: mysql.Pool): Promise<string> => {
+    const [tables]: any = await mysqlPool.query('SHOW TABLES');
+    const tableNames: string[] = tables.map((r: any) => Object.values(r)[0]).filter((n: any) => n !== 'md_backups');
+    const statements: string[] = [
+      '-- MoDaaktar database backup (full SQL dump)',
+      `-- Generated: ${new Date().toISOString()}`,
+      'SET FOREIGN_KEY_CHECKS=0;',
+    ];
+    for (const t of tableNames) {
+      const [create]: any = await mysqlPool.query(`SHOW CREATE TABLE ${escIdent(t)}`);
+      statements.push('', `-- Table: ${t}`, `DROP TABLE IF EXISTS ${escIdent(t)};`, `${create[0]['Create Table']};`);
+      const [rows]: any = await mysqlPool.query(`SELECT * FROM ${escIdent(t)}`);
+      const BATCH = 50;
+      for (let i = 0; i < rows.length; i += BATCH) {
+        const batch = rows.slice(i, i + BATCH);
+        const cols = Object.keys(batch[0]).map(escIdent).join(', ');
+        const values = batch.map((row: any) => `(${Object.values(row).map(escVal).join(', ')})`).join(',\n  ');
+        statements.push(`INSERT INTO ${escIdent(t)} (${cols}) VALUES\n  ${values};`);
+      }
+    }
+    statements.push('', 'SET FOREIGN_KEY_CHECKS=1;');
+    return statements.join('\n');
+  };
+
   app.get("/api/backups", requireAdmin, async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      const [rows]: any = await pool.query(`SELECT * FROM md_backups ORDER BY created_at DESC`);
+      const [rows]: any = await pool.query(`SELECT id, filename, size, type, status, created_at FROM md_backups ORDER BY created_at DESC`);
       res.json({ status: "success", data: rows });
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
@@ -4856,17 +4920,43 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      
+      await ensureBackupContentColumn(pool);
+
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const filename = `backup-${timestamp}.sql`;
-      const size = (Math.random() * 5 + 1).toFixed(2) + " MB"; // Simulated size
-      
+
+      // Real dump: every table except the backups registry itself
+      const content = await generateSqlDump(pool);
+      const sizeBytes = Buffer.byteLength(content, 'utf8');
+      const size = sizeBytes >= 1024 * 1024
+        ? (sizeBytes / (1024 * 1024)).toFixed(2) + ' MB'
+        : (sizeBytes / 1024).toFixed(1) + ' KB';
+
       await pool.query(
-        "INSERT INTO md_backups (filename, size, type, status) VALUES (?, ?, 'manual', 'success')",
-        [filename, size]
+        "INSERT INTO md_backups (filename, size, type, status, content) VALUES (?, ?, 'manual', 'success', ?)",
+        [filename, size, content]
       );
-      
-      res.json({ status: "success", message: "Data cluster snapshot synchronized." });
+
+      res.json({ status: "success", message: `Snapshot created (${size}) and stored in the database. Use Download to save a copy.` });
+    } catch (error: any) {
+      console.error('Backup trigger failed:', error);
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.get("/api/backups/download/:id", requireAdmin, async (req, res) => {
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      await ensureBackupContentColumn(pool);
+
+      const [rows]: any = await pool.query('SELECT filename, content FROM md_backups WHERE id = ?', [req.params.id]);
+      if (!rows || rows.length === 0) return res.status(404).json({ status: "error", message: "Backup not found" });
+      if (!rows[0].content) return res.status(400).json({ status: "error", message: "This backup has no stored content (legacy record). Create a new snapshot." });
+
+      res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${String(rows[0].filename).replace(/"/g, '')}"`);
+      res.send(rows[0].content);
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
@@ -4874,10 +4964,43 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      
-      // Simulation of restoration logic
-      res.json({ status: "success", message: "Relational state restored to requested snapshot." });
-    } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
+      await ensureBackupContentColumn(pool);
+
+      const [rows]: any = await pool.query('SELECT filename, content FROM md_backups WHERE id = ?', [req.params.id]);
+      if (!rows || rows.length === 0) return res.status(404).json({ status: "error", message: "Backup not found" });
+      if (!rows[0].content) return res.status(400).json({ status: "error", message: "This backup has no stored content (legacy record) and cannot be restored. Create a new snapshot first." });
+
+      // Strip '--' comment lines from each chunk first (a comment line can
+      // prefix a real statement, e.g. "-- Table: x\nDROP TABLE ..."), then
+      // drop empty chunks.
+      const statements = String(rows[0].content)
+        .split(';\n')
+        .map((s: string) =>
+          s.split('\n').filter((line: string) => !line.trim().startsWith('--')).join('\n').trim()
+        )
+        .filter((s: string) => s.length > 0);
+
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query('SET FOREIGN_KEY_CHECKS=0');
+        for (const stmt of statements) {
+          await conn.query(stmt);
+        }
+        await conn.query('SET FOREIGN_KEY_CHECKS=1');
+        await conn.commit();
+      } catch (restoreError) {
+        await conn.rollback();
+        throw restoreError;
+      } finally {
+        conn.release();
+      }
+
+      res.json({ status: "success", message: `Database restored from ${rows[0].filename}. All data was replaced with the snapshot.` });
+    } catch (error: any) {
+      console.error('Restore failed:', error);
+      res.status(500).json({ status: "error", message: `Restore failed: ${error.message}` });
+    }
   });
 
   app.post("/api/send-email", requireAdmin, async (req, res) => {
