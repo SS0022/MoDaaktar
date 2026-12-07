@@ -8,7 +8,9 @@ interface OrgSettings {
   website: string;
   admin_logo: string;
   login_logo: string;
+  login_logo_or?: string;
   mobile_logo: string;
+  mobile_logo_or?: string;
   splash_asset: string;
   test_mode: number;
   enable_smart_ai: number;

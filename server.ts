@@ -1072,7 +1072,8 @@ export async function createApp() {
           const brandingCols = [
             'brand_color', 'accent_color', 'success_color', 'error_color', 
             'warning_color', 'info_color', 'heading_text_color', 'body_text_color',
-            'heading_font', 'body_font', 'preloader_icon'
+            'heading_font', 'body_font', 'preloader_icon',
+            'mobile_logo_or', 'login_logo_or'
           ];
           for (const bCol of brandingCols) {
             if (!columnNames.includes(bCol)) {
@@ -2206,11 +2207,100 @@ export async function createApp() {
     }
   });
 
+  const EMAIL_TEMPLATE_DEFAULTS: Record<string, { name: string; subject: string; body: string; description: string }> = {
+    welcome_mail: {
+      name: 'Beneficiary Welcome Mail',
+      subject: 'Welcome to [OrgName] - Let\'s get started!',
+      body: 'Hi {{name}},\n\nWelcome to [OrgName]. Your patient/beneficiary account has been created successfully.\n\nYou can now sign in with your mobile number via OTP and book verified doctors, clinics, and diagnostic services near you.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to new beneficiaries upon website registration.'
+    },
+    caregiver_welcome_mail: {
+      name: 'Caregiver Registration Mail',
+      subject: 'Welcome to [OrgName] - Registration Received!',
+      body: 'Hello {{name}},\n\nThank you for registering as a {{type}} on [OrgName]. Our team is reviewing your profile and documents.\n\nOnce verified, your profile will be visible to patients in your area. You can sign in anytime using your registered mobile number via OTP.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to new caregivers/facilities upon website registration.'
+    },
+    verified_mail: {
+      name: 'Caregiver Verified Mail',
+      subject: 'Profile Verified - [OrgName]',
+      body: 'Hello {{name}},\n\nYour profile has been successfully verified by our administration team. You are now a trusted provider in our network.\n\nKeep providing excellent care!\n\nBest,\n[OrgName] Verification Team',
+      description: 'Sent when a caregiver is approved by admin.'
+    },
+    booking_confirmation: {
+      name: 'Booking Confirmation',
+      subject: 'Appointment Confirmed - [OrgName]',
+      body: 'Hi {{name}},\n\nYour appointment with {{provider}} on {{date}} ({{slot}}) is confirmed.\n\nThank you for choosing [OrgName].\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to patients when an appointment booking is confirmed.'
+    },
+    password_reset: {
+      name: 'Password Reset',
+      subject: 'Reset Your Password',
+      body: 'Hello {{name}},\n\nYou requested a password reset. Click the link below to set a new password:\n\n{{reset_link}}\n\nIf you didn\'t request this, please ignore this email.',
+      description: 'Standard security mail for password recovery.'
+    }
+  };
+
+  async function sendTemplatedEmail(
+    pool: any,
+    templateKey: string,
+    recipientEmail: string | null | undefined,
+    vars: Record<string, string> = {}
+  ): Promise<boolean> {
+    const to = String(recipientEmail || '').trim();
+    if (!to) return false;
+    try {
+      const [smtpRows]: any = await pool.query("SELECT * FROM md_smtp_settings LIMIT 1");
+      const smtp = smtpRows?.[0];
+      if (!smtp?.host || !smtp?.username) return false;
+
+      const [orgRows]: any = await pool.query("SELECT org_name FROM md_org_settings LIMIT 1");
+      const orgName = orgRows?.[0]?.org_name || 'MoDaaktar';
+
+      const [tplRows]: any = await pool.query(
+        "SELECT subject, body_html FROM md_email_templates WHERE template_key = ? AND is_active = 1 LIMIT 1",
+        [templateKey]
+      );
+      const def = EMAIL_TEMPLATE_DEFAULTS[templateKey] || EMAIL_TEMPLATE_DEFAULTS.welcome_mail;
+      let subject = String(tplRows?.[0]?.subject || def?.subject || 'Welcome');
+      let body = String(tplRows?.[0]?.body_html || def?.body || '');
+
+      const allVars: Record<string, string> = {
+        OrgName: orgName,
+        org: orgName,
+        ...vars,
+      };
+      for (const [k, v] of Object.entries(allVars)) {
+        const safeVal = String(v ?? '');
+        subject = subject.replace(new RegExp(`{{\\s*${k}\\s*}}`, 'g'), safeVal).replace(new RegExp(`\\[${k}\\]`, 'g'), safeVal);
+        body = body.replace(new RegExp(`{{\\s*${k}\\s*}}`, 'g'), safeVal).replace(new RegExp(`\\[${k}\\]`, 'g'), safeVal);
+      }
+
+      const transporter = nodemailer.createTransport({
+        host: smtp.host,
+        port: Number(smtp.port) || 587,
+        secure: Number(smtp.port) === 465 || smtp.encryption === 'SSL',
+        auth: { user: smtp.username, pass: smtp.password },
+        tls: { rejectUnauthorized: false },
+      });
+
+      await transporter.sendMail({
+        from: smtp.from_email ? `"${smtp.from_name || orgName}" <${smtp.from_email}>` : smtp.username,
+        to,
+        subject,
+        html: body.replace(/\n/g, '<br/>'),
+      });
+      return true;
+    } catch (err) {
+      console.warn(`[Email] Failed to send ${templateKey} to ${to}:`, err);
+      return false;
+    }
+  }
+
   app.post("/api/beneficiaries", async (req, res) => {
     let { 
       salutation_id, first_name, last_name, gender, mobile, whatsapp, email, 
       dob, blood_group_id, pincode, address, city, district, state, 
-      profile_photo, is_active 
+      profile_photo, is_active, source 
     } = req.body;
     try {
       if (profile_photo) profile_photo = processBase64Image(profile_photo);
@@ -2245,6 +2335,12 @@ export async function createApp() {
         );
       } catch (e) {
         console.error("Failed to insert notification", e);
+      }
+
+      if (source === 'website' && email) {
+        void sendTemplatedEmail(pool, 'welcome_mail', email, {
+          name: `${first_name || ''} ${last_name || ''}`.trim() || 'User',
+        });
       }
 
       res.json({ status: "success", id: result.insertId });
@@ -3843,9 +3939,10 @@ export async function createApp() {
   // Create Caregiver
   app.post("/api/caregivers", async (req, res) => {
     const { 
-      mobile, caregiver_type_id, is_active, profile, specialities, 
+      mobile, caregiver_type_id, caregiver_type_name, is_active, profile, specialities, 
       diagnostic_services, qualifications, availability, 
-      facilities, associated_doctors, vehicles 
+      facilities, associated_doctors, vehicles,
+      source, send_welcome_email
     } = req.body;
     if (profile) {
       if (profile.profile_photo) profile.profile_photo = processBase64Image(profile.profile_photo);
@@ -4037,6 +4134,13 @@ export async function createApp() {
         }
 
         await connection.commit();
+        if (source === 'website' && send_welcome_email && profile?.email) {
+          const cgName = profile.business_name || `${profile.first_name || ''} ${profile.last_name || ''}`.trim() || 'Caregiver';
+          void sendTemplatedEmail(pool, 'caregiver_welcome_mail', profile.email, {
+            name: cgName,
+            type: caregiver_type_name || 'Caregiver',
+          });
+        }
         res.json({ status: "success", id: caregiverId });
       } catch (err) {
         await connection.rollback();
@@ -4053,9 +4157,10 @@ export async function createApp() {
   app.put("/api/caregivers/:id", async (req, res) => {
     const { id } = req.params;
     const { 
-      mobile, caregiver_type_id, is_active, profile, specialities, 
-      diagnostic_services, qualifications, availability,
-      facilities, associated_doctors, vehicles
+      mobile, caregiver_type_id, caregiver_type_name, is_active, profile, specialities, 
+      diagnostic_services, qualifications, availability, 
+      facilities, associated_doctors, vehicles,
+      source, send_welcome_email
     } = req.body;
     if (profile) {
       if (profile.profile_photo) profile.profile_photo = processBase64Image(profile.profile_photo);
@@ -4298,6 +4403,14 @@ export async function createApp() {
         }
         deleteReplacedUploads(beforeUploads, afterUploads);
 
+        if (source === 'website' && send_welcome_email && profile?.email) {
+          const cgName = profile.business_name || `${profile.first_name || ''} ${profile.last_name || ''}`.trim() || 'Caregiver';
+          void sendTemplatedEmail(pool, 'caregiver_welcome_mail', profile.email, {
+            name: cgName,
+            type: caregiver_type_name || 'Caregiver',
+          });
+        }
+
         res.json({ status: "success" });
       } catch (err) {
         await connection.rollback();
@@ -4483,7 +4596,7 @@ export async function createApp() {
   // GET stays public but only returns client-facing columns (never gemini_api_keys)
   const ORG_SETTINGS_PUBLIC_COLUMNS = [
     'id', 'org_name', 'address', 'support_number', 'email', 'website',
-    'admin_logo', 'login_logo', 'mobile_logo', 'splash_asset', 'test_mode',
+    'admin_logo', 'login_logo', 'login_logo_or', 'mobile_logo', 'mobile_logo_or', 'splash_asset', 'test_mode',
     'enable_smart_ai',
     'brand_color', 'accent_color', 'success_color', 'error_color',
     'warning_color', 'info_color', 'heading_text_color', 'body_text_color',
@@ -4503,19 +4616,21 @@ export async function createApp() {
     const body = req.body;
     if (body.admin_logo) body.admin_logo = processBase64Image(body.admin_logo);
     if (body.login_logo) body.login_logo = processBase64Image(body.login_logo);
+    if (body.login_logo_or) body.login_logo_or = processBase64Image(body.login_logo_or);
     if (body.mobile_logo) body.mobile_logo = processBase64Image(body.mobile_logo);
+    if (body.mobile_logo_or) body.mobile_logo_or = processBase64Image(body.mobile_logo_or);
     if (body.splash_asset) body.splash_asset = processBase64Image(body.splash_asset);
     if (body.preloader_icon) body.preloader_icon = processBase64Image(body.preloader_icon);
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
-      const ORG_IMAGE_FIELDS = ['admin_logo', 'login_logo', 'mobile_logo', 'splash_asset', 'preloader_icon'];
+      const ORG_IMAGE_FIELDS = ['admin_logo', 'login_logo', 'login_logo_or', 'mobile_logo', 'mobile_logo_or', 'splash_asset', 'preloader_icon'];
       const oldUploads = await snapshotUploadValues(pool, "md_org_settings", "id = 1", [], ORG_IMAGE_FIELDS);
 
       const fields = [
         'org_name', 'address', 'support_number', 'email', 'website', 
-        'admin_logo', 'login_logo', 'mobile_logo', 'splash_asset', 'test_mode',
+        'admin_logo', 'login_logo', 'login_logo_or', 'mobile_logo', 'mobile_logo_or', 'splash_asset', 'test_mode',
         'enable_smart_ai', 'gemini_api_keys',
         'brand_color', 'accent_color', 'success_color', 'error_color',
         'warning_color', 'info_color', 'heading_text_color', 'body_text_color',
@@ -4542,29 +4657,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  // Email Templates (admin-managed automated emails)
-  // Client contract: rows are keyed by string `id`, expose name/subject/body/description,
-  // and POST receives the full template object for upsert.
-  const EMAIL_TEMPLATE_DEFAULTS: Record<string, { name: string; subject: string; body: string; description: string }> = {
-    welcome_mail: {
-      name: 'Welcome Mail',
-      subject: 'Welcome to [OrgName] - Let\'s get started!',
-      body: 'Hi {{name}},\n\nWelcome to [OrgName]. We are excited to have you on board. Your account has been created successfully.\n\nYou can now log in and explore our services.\n\nRegards,\nTeam [OrgName]',
-      description: 'Sent to new users/caregivers upon registration.'
-    },
-    verified_mail: {
-      name: 'Verified Mail',
-      subject: 'Profile Verified - [OrgName]',
-      body: 'Hello {{name}},\n\nYour profile has been successfully verified by our administration team. You are now a trusted provider in our network.\n\nKeep providing excellent care!\n\nBest,\n[OrgName] Verification Team',
-      description: 'Sent when a caregiver is approved by admin.'
-    },
-    password_reset: {
-      name: 'Password Reset',
-      subject: 'Reset Your Password',
-      body: 'Hello {{name}},\n\nYou requested a password reset. Click the link below to set a new password:\n\n{{reset_link}}\n\nIf you didn\'t request this, please ignore this email.',
-      description: 'Standard security mail for password recovery.'
-    }
-  };
+  // Email Templates (admin-managed automated emails — uses EMAIL_TEMPLATE_DEFAULTS defined above)
 
   app.get("/api/email-templates", requireAdmin, async (req, res) => {
     try {

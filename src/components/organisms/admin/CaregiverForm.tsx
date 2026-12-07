@@ -606,20 +606,22 @@ function CaregiverForm({ onClose, editingId, showConfirm, showAlert, triggerEmai
       const targetId = localId || editingId;
       const url = targetId ? `/api/caregivers/${targetId}` : '/api/caregivers';
       const method = targetId ? 'PUT' : 'POST';
+      const shouldSendWelcome = Boolean(isTimeline && formData.profile?.email && !welcomeSentRef.current);
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...formData, availability: flattenAvailabilityForSave(formData.availability) })
+        body: JSON.stringify({
+          ...formData,
+          availability: flattenAvailabilityForSave(formData.availability),
+          source: isTimeline ? 'website' : 'admin',
+          send_welcome_email: shouldSendWelcome,
+        })
       });
       const data = await res.json();
       if (data.status === 'success') {
         if (isTimeline) {
-          // Public flow: show an in-place completion screen instead of navigating away
-          if (triggerEmail && formData.profile?.email && !welcomeSentRef.current) {
-            triggerEmail('welcome_mail', formData.profile.email, {
-              name: `${formData.profile.first_name} ${formData.profile.last_name}`,
-              org: settings?.org_name || 'Our Healthcare Network'
-            });
+          // Public flow: server triggers caregiver_welcome_mail when send_welcome_email is true
+          if (shouldSendWelcome) {
             welcomeSentRef.current = true;
           }
           const newCompleted = [...completedSteps];
@@ -712,24 +714,26 @@ function CaregiverForm({ onClose, editingId, showConfirm, showAlert, triggerEmai
       const url = localId ? `/api/caregivers/${localId}` : '/api/caregivers';
       const method = localId ? 'PUT' : 'POST';
 
+      const isFinalWebsiteStep = Boolean(isTimeline && nextStep === undefined && !stayOnPage);
+      const shouldSendWelcome = Boolean(isFinalWebsiteStep && formData.profile?.email && !welcomeSentRef.current);
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...formData, availability: flattenAvailabilityForSave(formData.availability) })
+        body: JSON.stringify({
+          ...formData,
+          availability: flattenAvailabilityForSave(formData.availability),
+          source: isTimeline ? 'website' : 'admin',
+          send_welcome_email: shouldSendWelcome,
+        })
       });
       const data = await res.json();
 
       if (data.status === 'success') {
         if (!localId && data.id) {
           setLocalId(data.id);
-          // Trigger Welcome Email
-          if (triggerEmail && formData.profile?.email && !welcomeSentRef.current) {
-            triggerEmail('welcome_mail', formData.profile.email, {
-              name: `${formData.profile.first_name} ${formData.profile.last_name}`,
-              org: settings?.org_name || 'Our Healthcare Network'
-            });
-            welcomeSentRef.current = true;
-          }
+        }
+        if (shouldSendWelcome) {
+          welcomeSentRef.current = true;
         }
 
         // Update completed status for the current step

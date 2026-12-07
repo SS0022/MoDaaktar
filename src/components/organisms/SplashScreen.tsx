@@ -8,23 +8,15 @@ import { BrandAssetImage } from '@/src/components/atoms/Components';
 export default function SplashScreen() {
   const navigate = useNavigate();
   const { settings, loading } = useOrg();
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [error, setError] = useState<string | null>(null);
+  const [exiting, setExiting] = useState(false);
 
   const primaryColor = settings?.brand_color || '#0B4D8F';
-  const accentColor = settings?.accent_color || '#7AAF34';
-  const headingColor = settings?.heading_text_color || '#0F172A';
-  const bodyColor = settings?.body_text_color || '#475569';
+  const bodyColor = settings?.body_text_color || '#64748B';
 
-  useEffect(() => {
-    const safetyTimer = setTimeout(() => {
-      if (loading) {
-        setError(t('Taking longer than usual to connect. You can continue now.'));
-      }
-    }, 10000);
-
-    return () => clearTimeout(safetyTimer);
-  }, [loading]);
+  // Responsive check: only show splash screen on mobile & tablet (< 1024px)
+  const isDesktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches;
 
   // Shared destination resolution: admin -> verify, logged-in -> home, else login.
   const resolveStartDestination = (): string => {
@@ -45,88 +37,97 @@ export default function SplashScreen() {
   };
 
   useEffect(() => {
-    if (!loading) {
-      const timer = setTimeout(() => {
-        navigate(resolveStartDestination());
-      }, 3200);
-      return () => clearTimeout(timer);
+    if (isDesktop) {
+      navigate(resolveStartDestination(), { replace: true });
     }
-  }, [navigate, loading]);
+  }, [isDesktop, navigate]);
+
+  useEffect(() => {
+    if (isDesktop) return;
+    const safetyTimer = setTimeout(() => {
+      if (loading) {
+        setError(t('Taking longer than usual to connect. You can continue now.'));
+      }
+    }, 10000);
+
+    return () => clearTimeout(safetyTimer);
+  }, [loading, isDesktop, t]);
+
+  useEffect(() => {
+    if (isDesktop || loading) return;
+    const exitTimer = setTimeout(() => setExiting(true), 1850);
+    const navTimer = setTimeout(() => {
+      navigate(resolveStartDestination(), { replace: true });
+    }, 2200);
+    return () => {
+      clearTimeout(exitTimer);
+      clearTimeout(navTimer);
+    };
+  }, [navigate, loading, isDesktop]);
+
+  if (isDesktop) {
+    return null;
+  }
 
   const forceLoad = () => {
-    navigate(resolveStartDestination());
+    navigate(resolveStartDestination(), { replace: true });
   };
 
+  const splashLogo =
+    settings?.splash_asset ||
+    (lang === 'od' ? settings?.login_logo_or || settings?.login_logo : settings?.login_logo);
+
   return (
-    <div className="fixed inset-0 flex items-center justify-center overflow-hidden bg-slate-50 select-none">
-      {/* Theme-Aware Ambient Background */}
-      <div className="absolute inset-0 bg-mesh-primary opacity-80 pointer-events-none" />
+    <motion.div
+      initial={{ opacity: 1 }}
+      animate={{ opacity: exiting ? 0 : 1 }}
+      transition={{ duration: 0.35, ease: 'easeInOut' }}
+      className="fixed inset-0 flex lg:hidden flex-col items-center justify-center overflow-hidden bg-white select-none"
+    >
+      {/* Subtle single ambient radial glow */}
       <motion.div
-        animate={{
-          scale: [1, 1.12, 1],
-          opacity: [0.08, 0.14, 0.08],
-        }}
-        transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
+        initial={{ scale: 0.7, opacity: 0 }}
+        animate={{ scale: [0.95, 1.15, 0.95], opacity: [0.06, 0.11, 0.06] }}
+        transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
         style={{ backgroundColor: primaryColor }}
-        className="absolute w-[380px] h-[380px] rounded-full blur-[110px] pointer-events-none"
+        className="absolute w-72 h-72 sm:w-80 sm:h-80 rounded-full blur-[90px] pointer-events-none"
       />
 
       <AnimatePresence mode="wait">
         {loading ? (
           <motion.div
             key="loader"
-            initial={{ opacity: 0, scale: 0.96 }}
+            initial={{ opacity: 0, scale: 0.94 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.96 }}
-            transition={{ duration: 0.3 }}
+            exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ duration: 0.25 }}
             className="flex flex-col items-center z-10 px-6 text-center"
           >
-            <div className="relative w-14 h-14 flex items-center justify-center">
-              {settings?.preloader_icon ? (
-                <>
-                  <motion.span
-                    animate={{ scale: [1, 1.75], opacity: [0.45, 0] }}
-                    transition={{ duration: 1.4, repeat: Infinity, ease: 'easeOut' }}
-                    className="absolute inset-0 rounded-full border-2 border-primary/40"
-                  />
-                  <BrandAssetImage
-                    src={settings.preloader_icon}
-                    alt="Loading"
-                    className="w-11 h-11 object-contain relative z-10 animate-pulse"
-                  />
-                </>
-              ) : (
-                <>
-                  <motion.span
-                    animate={{ scale: [1, 1.75], opacity: [0.45, 0] }}
-                    transition={{ duration: 1.4, repeat: Infinity, ease: 'easeOut' }}
-                    className="absolute inset-0 rounded-full border-2 border-primary/40"
-                  />
-                  <motion.div
-                    animate={{ rotate: 360 }}
-                    transition={{ duration: 1.0, repeat: Infinity, ease: 'linear' }}
-                    className="w-9 h-9 rounded-full border-2 border-primary/20 border-t-primary"
-                  />
-                </>
-              )}
-            </div>
-
-            <p className="mt-4 text-sm font-medium" style={{ color: bodyColor }}>
-              {t('Preparing your care experience...')}
-            </p>
+            {settings?.preloader_icon ? (
+              <BrandAssetImage
+                src={settings.preloader_icon}
+                alt="Loading"
+                className="w-12 h-12 object-contain animate-pulse"
+              />
+            ) : (
+              <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ duration: 0.9, repeat: Infinity, ease: 'linear' }}
+                style={{ borderTopColor: primaryColor }}
+                className="w-9 h-9 rounded-full border-2 border-slate-200"
+              />
+            )}
 
             {error && (
               <motion.div
-                initial={{ opacity: 0, y: 10 }}
+                initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 className="mt-6 flex flex-col items-center gap-3"
               >
-                <span className="text-xs font-semibold text-amber-600">
-                  {error}
-                </span>
+                <span className="text-xs font-medium text-amber-600">{error}</span>
                 <button
                   onClick={forceLoad}
-                  className="px-6 py-2.5 bg-primary text-white rounded-xl text-xs font-bold shadow-md shadow-primary/20 hover:opacity-95 transition-all active:scale-95"
+                  className="px-5 py-2 bg-primary text-white rounded-xl text-xs font-bold shadow-sm active:scale-95 transition-transform"
                 >
                   {t('Continue Now')}
                 </button>
@@ -135,192 +136,104 @@ export default function SplashScreen() {
           </motion.div>
         ) : (
           <motion.div
-            key="logo-content"
+            key="splash-motion"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            className="flex flex-col items-center px-6 z-10 w-full max-w-md"
+            className="relative z-10 flex flex-col items-center justify-center px-8"
           >
-            {/* Logo Stage with Concentric Pulse Rings */}
-            <div className="relative flex items-center justify-center mb-8">
-              {[0, 1].map((ring) => (
+            {/* Clean Floating Motion Logo (No boxy card) */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.78, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ type: 'spring', stiffness: 240, damping: 20, mass: 0.85 }}
+              className="flex flex-col items-center"
+            >
+              {splashLogo ? (
                 <motion.div
-                  key={ring}
-                  initial={{ scale: 0.78, opacity: 0 }}
-                  animate={{
-                    scale: [0.9, 1.42],
-                    opacity: [0.24, 0],
-                  }}
-                  transition={{
-                    duration: 2.6,
-                    repeat: Infinity,
-                    ease: 'easeOut',
-                    delay: 0.45 + ring * 1.1,
-                  }}
-                  style={{ borderColor: primaryColor }}
-                  className="absolute w-36 h-36 md:w-44 md:h-44 rounded-full border pointer-events-none opacity-25"
-                />
-              ))}
-
-              {/* Logo Entrance + Gentle Heartbeat */}
-              <motion.div
-                initial={{ scale: 0.76, opacity: 0, y: 20 }}
-                animate={{ scale: 1, opacity: 1, y: 0 }}
-                transition={{
-                  duration: 0.8,
-                  ease: [0.16, 1, 0.3, 1],
-                }}
-                className="relative z-10 flex flex-col items-center"
-              >
-                {settings?.splash_asset ? (
-                  <motion.div
-                    animate={{ scale: [1, 1.03, 1] }}
-                    transition={{
-                      duration: 2.6,
-                      repeat: Infinity,
-                      ease: 'easeInOut',
-                      delay: 0.85,
-                    }}
-                    className="relative overflow-hidden bg-white border border-slate-200/70 rounded-3xl p-5 shadow-xl shadow-slate-200/60"
-                  >
-                    <BrandAssetImage
-                      src={settings.splash_asset}
-                      alt={settings?.org_name || 'MoDaaktar'}
-                      className="w-44 md:w-56 max-h-44 object-contain relative z-10"
-                    />
-
-                    {/* Diagonal Light Sheen Sweep */}
-                    <motion.div
-                      initial={{ x: '-140%' }}
-                      animate={{ x: '240%' }}
-                      transition={{
-                        duration: 1.05,
-                        delay: 0.9,
-                        ease: [0.22, 1, 0.36, 1],
-                      }}
-                      className="pointer-events-none absolute inset-y-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-white/55 to-transparent z-20"
-                    />
-                  </motion.div>
-                ) : (
-                  <motion.div
-                    animate={{ scale: [1, 1.04, 1] }}
-                    transition={{
-                      duration: 2.6,
-                      repeat: Infinity,
-                      ease: 'easeInOut',
-                      delay: 0.85,
-                    }}
-                    className="relative w-24 h-24 md:w-28 md:h-28 bg-primary rounded-3xl flex items-center justify-center shadow-2xl shadow-primary/25 overflow-hidden"
-                  >
-                    <svg
-                      viewBox="0 0 64 64"
-                      className="w-14 h-14 md:w-16 md:h-16 text-white"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <motion.path
-                        d="M32 52C32 52 10 38.5 10 22.5C10 15.6 15.4 10 22 10C26.2 10 29.8 12.2 32 15.5C34.2 12.2 37.8 10 42 10C48.6 10 54 15.6 54 22.5C54 38.5 32 52 32 52Z"
-                        stroke="currentColor"
-                        strokeWidth="3.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        initial={{ pathLength: 0, opacity: 0.4 }}
-                        animate={{ pathLength: 1, opacity: 1 }}
-                        transition={{ duration: 0.95, ease: 'easeInOut', delay: 0.2 }}
-                      />
-                      <motion.path
-                        d="M19 31H26L29.5 23.5L34.5 38.5L38.5 31H45"
-                        stroke="currentColor"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        initial={{ pathLength: 0, opacity: 0 }}
-                        animate={{ pathLength: 1, opacity: 1 }}
-                        transition={{ duration: 0.75, ease: 'easeOut', delay: 0.65 }}
-                      />
-                    </svg>
-
-                    <motion.div
-                      initial={{ x: '-140%' }}
-                      animate={{ x: '240%' }}
-                      transition={{
-                        duration: 1.0,
-                        delay: 1.05,
-                        ease: [0.22, 1, 0.36, 1],
-                      }}
-                      className="pointer-events-none absolute inset-y-0 w-1/2 -skew-x-12 bg-gradient-to-r from-transparent via-white/30 to-transparent"
-                    />
-                  </motion.div>
-                )}
-
-                {/* Soft Ground Shadow */}
+                  animate={{ y: [0, -5, 0] }}
+                  transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
+                  className="flex items-center justify-center"
+                >
+                  <BrandAssetImage
+                    src={splashLogo}
+                    alt={settings?.org_name || 'MoDaaktar'}
+                    className="w-40 sm:w-48 max-h-40 sm:max-h-48 object-contain"
+                  />
+                </motion.div>
+              ) : (
                 <motion.div
-                  animate={{ scale: [0.95, 1.05, 0.95], opacity: [0.16, 0.28, 0.16] }}
-                  transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut', delay: 0.85 }}
+                  animate={{ scale: [1, 1.05, 1] }}
+                  transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut', delay: 0.4 }}
                   style={{ backgroundColor: primaryColor }}
-                  className="mx-auto mt-3 h-2.5 w-28 blur-lg rounded-full"
-                />
-              </motion.div>
-            </div>
-
-            {/* Simple, Meaningful, Readable Brand Text */}
-            <div className="text-center space-y-3">
-              <div className="overflow-hidden">
-                <motion.h1
-                  initial={{ y: 24, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  transition={{ delay: 0.5, duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
-                  style={{ color: headingColor }}
-                  className="font-heading text-3xl md:text-4xl font-bold tracking-tight"
+                  className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl flex items-center justify-center shadow-lg shadow-primary/20"
                 >
-                  {settings?.org_name || 'MoDaaktar'}
-                </motion.h1>
-              </div>
+                  <svg viewBox="0 0 64 64" className="w-12 h-12 sm:w-14 sm:h-14 text-white" fill="none" aria-hidden="true">
+                    <motion.path
+                      d="M32 52C32 52 10 38.5 10 22.5C10 15.6 15.4 10 22 10C26.2 10 29.8 12.2 32 15.5C34.2 12.2 37.8 10 42 10C48.6 10 54 15.6 54 22.5C54 38.5 32 52 32 52Z"
+                      stroke="currentColor"
+                      strokeWidth="3.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      initial={{ pathLength: 0, opacity: 0.4 }}
+                      animate={{ pathLength: 1, opacity: 1 }}
+                      transition={{ duration: 0.85, ease: 'easeInOut', delay: 0.15 }}
+                    />
+                    <motion.path
+                      d="M19 31H26L29.5 23.5L34.5 38.5L38.5 31H45"
+                      stroke="currentColor"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      initial={{ pathLength: 0, opacity: 0 }}
+                      animate={{ pathLength: 1, opacity: 1 }}
+                      transition={{ duration: 0.65, ease: 'easeOut', delay: 0.5 }}
+                    />
+                  </svg>
+                </motion.div>
+              )}
 
-              <motion.div
-                initial={{ scaleX: 0, opacity: 0 }}
-                animate={{ scaleX: 1, opacity: 1 }}
-                transition={{ delay: 0.8, duration: 0.55, ease: 'easeOut' }}
-                style={{ backgroundColor: accentColor }}
-                className="h-1 w-14 mx-auto rounded-full origin-center"
-              />
-
-              <div className="overflow-hidden">
-                <motion.p
-                  initial={{ y: 14, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  transition={{ delay: 1.0, duration: 0.55, ease: 'easeOut' }}
-                  style={{ color: bodyColor }}
-                  className="text-sm md:text-base font-medium leading-relaxed"
-                >
-                  {t('Find trusted doctors, clinics & care near you')}
-                </motion.p>
-              </div>
-            </div>
+              {/* Minimal single-line tagline */}
+              <motion.p
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.45, duration: 0.5, ease: 'easeOut' }}
+                style={{ color: bodyColor }}
+                className="mt-5 text-xs sm:text-sm font-medium tracking-wide text-center"
+              >
+                {t('Trusted Care Near You')}
+              </motion.p>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Bottom Progress & Meaningful Footer */}
-      <motion.div
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.75, duration: 0.6 }}
-        className="absolute bottom-10 flex flex-col items-center gap-3 z-10 px-6 text-center"
-      >
-        {!loading && (
-          <div className="w-36 h-1.5 bg-slate-200 rounded-full overflow-hidden">
-            <motion.div
-              initial={{ width: '0%' }}
-              animate={{ width: '100%' }}
-              transition={{ duration: 3.0, ease: [0.22, 1, 0.36, 1] }}
-              className="h-full bg-primary rounded-full"
+      {/* Minimal Motion Three-Dot Pulse at Bottom */}
+      {!loading && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ delay: 0.5, duration: 0.4 }}
+          className="absolute bottom-10 flex items-center gap-2 z-10"
+        >
+          {[0, 1, 2].map((dot) => (
+            <motion.span
+              key={dot}
+              animate={{
+                scale: [0.75, 1.25, 0.75],
+                opacity: [0.35, 1, 0.35],
+              }}
+              transition={{
+                duration: 1.0,
+                repeat: Infinity,
+                ease: 'easeInOut',
+                delay: dot * 0.18,
+              }}
+              style={{ backgroundColor: primaryColor }}
+              className="w-2 h-2 rounded-full"
             />
-          </div>
-        )}
-        <span className="text-xs font-medium" style={{ color: bodyColor }}>
-          {t('Connecting you to healthcare across Odisha')}
-        </span>
-      </motion.div>
-    </div>
+          ))}
+        </motion.div>
+      )}
+    </motion.div>
   );
 }

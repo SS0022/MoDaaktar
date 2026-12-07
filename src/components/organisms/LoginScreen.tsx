@@ -132,7 +132,7 @@ const viewAnim = {
 
 export default function LoginScreen() {
   const { settings } = useOrg();
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [view, setView] = useState<ScreenView>('LOGIN');
 
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -430,11 +430,15 @@ export default function LoginScreen() {
     </div>
   ) : null;
 
+  const activeLoginLogo = lang === 'od'
+    ? (settings?.login_logo_or || settings?.login_logo)
+    : settings?.login_logo;
+
   const brandTile = (tileCls: string, iconCls: string) =>
-    settings?.login_logo ? (
+    activeLoginLogo ? (
       <div className={cn('bg-white rounded-2xl border border-slate-200/70 shadow-xs flex items-center justify-center overflow-hidden', tileCls)}>
         <BrandAssetImage
-          src={settings.login_logo}
+          src={activeLoginLogo}
           alt={orgName}
           className="max-h-full max-w-full object-contain p-1.5"
         />

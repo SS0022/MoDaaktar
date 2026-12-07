@@ -24,7 +24,9 @@ function OrgSettingsManager({ showConfirm, showAlert }: { showConfirm: any, show
     website: '',
     admin_logo: '',
     login_logo: '',
+    login_logo_or: '',
     mobile_logo: '',
+    mobile_logo_or: '',
     splash_asset: '',
     test_mode: 0,
     enable_smart_ai: 0,
@@ -127,10 +129,13 @@ function OrgSettingsManager({ showConfirm, showAlert }: { showConfirm: any, show
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
       });
-      if ((await res.json()).status === 'success') {
+      const json = await res.json();
+      if (json.status === 'success') {
         setSavedSnapshot(JSON.stringify(data));
         await refreshOrgSettings();
         showAlert('Saved', 'Organization settings updated.', 'success');
+      } else {
+        showAlert('Error', json.message || 'Failed to save organization settings.', 'danger');
       }
     } catch (e) {
       console.error(e);
@@ -217,111 +222,111 @@ function OrgSettingsManager({ showConfirm, showAlert }: { showConfirm: any, show
       {/* TAB 1: IDENTITY & CONTACT */}
       {activeTab === 'identity' && (
         <div className="space-y-5 max-w-3xl">
-        <section className="bg-white p-5 rounded-2xl border border-slate-200/70 shadow-xs space-y-5">
-          <div className="border-b border-slate-100 pb-3">
-            <h3 className="text-xs font-bold text-slate-900">Core Identity</h3>
-            <p className="text-2xs text-slate-500 mt-0.5">Public details shown across headers, invoices, and support channels.</p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="sm:col-span-2 space-y-1.5">
-              <label className="text-2xs font-bold text-slate-600">
-                Organization Name <span className="text-emergency">*</span>
-              </label>
-              <input
-                type="text"
-                value={data.org_name || ''}
-                onBlur={() => setTouched(prev => ({ ...prev, org_name: true }))}
-                onChange={e => setData({ ...data, org_name: e.target.value })}
-                placeholder="e.g. Mo Daaktar Healthcare"
-                className={cn(
-                  "w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
-                  getFieldError('org_name') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
-                )}
-              />
-              {getFieldError('org_name') && <p className="text-2xs font-medium text-emergency">{getFieldError('org_name')}</p>}
+          <section className="bg-white p-5 rounded-2xl border border-slate-200/70 shadow-xs space-y-5">
+            <div className="border-b border-slate-100 pb-3">
+              <h3 className="text-xs font-bold text-slate-900">Core Identity</h3>
+              <p className="text-2xs text-slate-500 mt-0.5">Public details shown across headers, invoices, and support channels.</p>
             </div>
 
-            <div className="sm:col-span-2 space-y-1.5">
-              <div className="flex items-center justify-between">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="sm:col-span-2 space-y-1.5">
                 <label className="text-2xs font-bold text-slate-600">
-                  Physical Address <span className="text-emergency">*</span>
+                  Organization Name <span className="text-emergency">*</span>
                 </label>
-                <SmartAIAssistant
-                  currentText={data.address || ''}
-                  onApply={(text) => setData({ ...data, address: text })}
-                  contextPrompt="Formalize this business address"
-                />
-              </div>
-              <textarea
-                rows={2}
-                value={data.address || ''}
-                onBlur={() => setTouched(prev => ({ ...prev, address: true }))}
-                onChange={e => setData({ ...data, address: e.target.value })}
-                placeholder="Street, City, State, Pincode"
-                className={cn(
-                  "w-full bg-slate-50 border rounded-xl p-3 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors resize-none",
-                  getFieldError('address') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
-                )}
-              />
-              {getFieldError('address') && <p className="text-2xs font-medium text-emergency">{getFieldError('address')}</p>}
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-2xs font-bold text-slate-600">Support Hotline</label>
-              <div className="relative">
-                <div className="absolute left-0 top-0 bottom-0 bg-slate-100 border-r border-slate-200 rounded-l-xl flex items-center justify-center w-12">
-                  <span className="text-xs font-bold text-slate-500">+91</span>
-                </div>
                 <input
-                  type="tel"
-                  value={data.support_number || ''}
-                  maxLength={10}
-                  onBlur={() => setTouched(prev => ({ ...prev, support_number: true }))}
-                  onChange={e => setData({ ...data, support_number: e.target.value.replace(/\D/g, '').substring(0, 10) })}
-                  placeholder="10-digit number"
+                  type="text"
+                  value={data.org_name || ''}
+                  onBlur={() => setTouched(prev => ({ ...prev, org_name: true }))}
+                  onChange={e => setData({ ...data, org_name: e.target.value })}
+                  placeholder="e.g. Mo Daaktar Healthcare"
                   className={cn(
-                    "w-full h-10 bg-slate-50 border rounded-xl pl-14 pr-3 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
-                    getFieldError('support_number') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
+                    "w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
+                    getFieldError('org_name') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
                   )}
                 />
+                {getFieldError('org_name') && <p className="text-2xs font-medium text-emergency">{getFieldError('org_name')}</p>}
               </div>
-              {getFieldError('support_number') && <p className="text-2xs font-medium text-emergency">{getFieldError('support_number')}</p>}
-            </div>
 
-            <div className="space-y-1.5">
-              <label className="text-2xs font-bold text-slate-600">Support Email</label>
-              <input
-                type="email"
-                value={data.email || ''}
-                onBlur={() => setTouched(prev => ({ ...prev, email: true }))}
-                onChange={e => setData({ ...data, email: e.target.value })}
-                placeholder="support@example.com"
-                className={cn(
-                  "w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
-                  getFieldError('email') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
-                )}
-              />
-              {getFieldError('email') && <p className="text-2xs font-medium text-emergency">{getFieldError('email')}</p>}
-            </div>
+              <div className="sm:col-span-2 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-2xs font-bold text-slate-600">
+                    Physical Address <span className="text-emergency">*</span>
+                  </label>
+                  <SmartAIAssistant
+                    currentText={data.address || ''}
+                    onApply={(text) => setData({ ...data, address: text })}
+                    contextPrompt="Formalize this business address"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  value={data.address || ''}
+                  onBlur={() => setTouched(prev => ({ ...prev, address: true }))}
+                  onChange={e => setData({ ...data, address: e.target.value })}
+                  placeholder="Street, City, State, Pincode"
+                  className={cn(
+                    "w-full bg-slate-50 border rounded-xl p-3 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors resize-none",
+                    getFieldError('address') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
+                  )}
+                />
+                {getFieldError('address') && <p className="text-2xs font-medium text-emergency">{getFieldError('address')}</p>}
+              </div>
 
-            <div className="sm:col-span-2 space-y-1.5">
-              <label className="text-2xs font-bold text-slate-600">Website</label>
-              <input
-                type="url"
-                value={data.website || ''}
-                onBlur={() => setTouched(prev => ({ ...prev, website: true }))}
-                onChange={e => setData({ ...data, website: e.target.value })}
-                placeholder="https://modaaktar.com"
-                className={cn(
-                  "w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
-                  getFieldError('website') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
-                )}
-              />
-              {getFieldError('website') && <p className="text-2xs font-medium text-emergency">{getFieldError('website')}</p>}
+              <div className="space-y-1.5">
+                <label className="text-2xs font-bold text-slate-600">Support Hotline</label>
+                <div className="relative">
+                  <div className="absolute left-0 top-0 bottom-0 bg-slate-100 border-r border-slate-200 rounded-l-xl flex items-center justify-center w-12">
+                    <span className="text-xs font-bold text-slate-500">+91</span>
+                  </div>
+                  <input
+                    type="tel"
+                    value={data.support_number || ''}
+                    maxLength={10}
+                    onBlur={() => setTouched(prev => ({ ...prev, support_number: true }))}
+                    onChange={e => setData({ ...data, support_number: e.target.value.replace(/\D/g, '').substring(0, 10) })}
+                    placeholder="10-digit number"
+                    className={cn(
+                      "w-full h-10 bg-slate-50 border rounded-xl pl-14 pr-3 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
+                      getFieldError('support_number') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
+                    )}
+                  />
+                </div>
+                {getFieldError('support_number') && <p className="text-2xs font-medium text-emergency">{getFieldError('support_number')}</p>}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-2xs font-bold text-slate-600">Support Email</label>
+                <input
+                  type="email"
+                  value={data.email || ''}
+                  onBlur={() => setTouched(prev => ({ ...prev, email: true }))}
+                  onChange={e => setData({ ...data, email: e.target.value })}
+                  placeholder="support@example.com"
+                  className={cn(
+                    "w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
+                    getFieldError('email') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
+                  )}
+                />
+                {getFieldError('email') && <p className="text-2xs font-medium text-emergency">{getFieldError('email')}</p>}
+              </div>
+
+              <div className="sm:col-span-2 space-y-1.5">
+                <label className="text-2xs font-bold text-slate-600">Website</label>
+                <input
+                  type="url"
+                  value={data.website || ''}
+                  onBlur={() => setTouched(prev => ({ ...prev, website: true }))}
+                  onChange={e => setData({ ...data, website: e.target.value })}
+                  placeholder="https://modaaktar.com"
+                  className={cn(
+                    "w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold text-slate-800 focus:outline-none focus:bg-white transition-colors",
+                    getFieldError('website') ? "border-emergency/60 focus:border-emergency" : "border-slate-200 focus:border-primary"
+                  )}
+                />
+                {getFieldError('website') && <p className="text-2xs font-medium text-emergency">{getFieldError('website')}</p>}
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
 
           {/* Developer Test Mode */}
           <section className={cn(
@@ -369,79 +374,109 @@ function OrgSettingsManager({ showConfirm, showAlert }: { showConfirm: any, show
               <p className="text-2xs text-slate-500 mt-0.5">Upload logos and loading animations used across web and mobile.</p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+            <div className="space-y-5">
               {[
-                { label: 'Admin Logo', field: 'admin_logo', size: '80 × 80 px (Sidebar 40 × 40)', hint: 'PNG / Animated SVG' },
-                { label: 'Login Logo', field: 'login_logo', size: '240 × 96 px', hint: 'PNG / Animated SVG' },
-                { label: 'Mobile Logo', field: 'mobile_logo', size: '80 × 80 px (Header 40 × 40)', hint: 'Square PNG / Animated SVG' },
-                { label: 'Splash Asset', field: 'splash_asset', size: '320 × 320 px', hint: 'Image, Animated SVG, or Lottie' },
-                { label: 'Pre-Loader', field: 'preloader_icon', size: '64 × 64 px', hint: 'Image, Animated SVG, or Lottie' }
-              ].map((item) => {
-                const actualDims = assetDimensions[item.field];
-                return (
-                <div key={item.field} className="p-3 border border-slate-200/70 rounded-xl bg-slate-50/50 flex flex-col justify-between gap-3">
-                  <div className="flex items-start justify-between gap-1">
-                    <div className="min-w-0">
-                      <span className="text-2xs font-bold text-slate-700 block truncate">{item.label}</span>
-                      <span className="text-2xs font-semibold text-primary/80 block mt-0.5">{item.size}</span>
-                    </div>
-                    {data[item.field] && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setData((prev: any) => ({ ...prev, [item.field]: '' }));
-                          setAssetDimensions(prev => ({ ...prev, [item.field]: null }));
-                        }}
-                        aria-label={`Remove ${item.label}`}
-                        className="p-1 text-slate-400 hover:text-emergency rounded-md transition-colors shrink-0"
-                        title="Remove asset"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+                {
+                  heading: 'English Logos',
+                  cols: 'grid-cols-1 sm:grid-cols-3',
+                  items: [
+                    { label: 'Admin Logo', field: 'admin_logo', size: '80 × 80 px (Sidebar 40 × 40)', hint: 'PNG / Animated SVG' },
+                    { label: 'Login Logo (English)', field: 'login_logo', size: '240 × 96 px', hint: 'PNG / Animated SVG' },
+                    { label: 'Website Logo (English)', field: 'mobile_logo', size: '80 × 80 px (Header 40 × 40)', hint: 'Square PNG / Animated SVG' },
+                  ],
+                },
+                {
+                  heading: 'Odia Logos',
+                  cols: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3',
+                  items: [
+                    { label: 'Login Logo (Odia)', field: 'login_logo_or', size: '240 × 96 px', hint: 'PNG / Animated SVG (Optional)' },
+                    { label: 'Website Logo (Odia)', field: 'mobile_logo_or', size: '80 × 80 px (Header 40 × 40)', hint: 'Square PNG / Animated SVG (Optional)' },
+                  ],
+                },
+                {
+                  heading: 'Splash & Pre-Loader',
+                  cols: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3',
+                  items: [
+                    { label: 'Splash Asset', field: 'splash_asset', size: '320 × 320 px', hint: 'Image, Animated SVG, or Lottie' },
+                    { label: 'Pre-Loader', field: 'preloader_icon', size: '64 × 64 px', hint: 'Image, Animated SVG, or Lottie' },
+                  ],
+                },
+              ].map((group) => (
+                <div key={group.heading} className="space-y-2.5">
+                  <p className="text-2xs font-bold uppercase tracking-wider text-slate-500">{group.heading}</p>
+                  <div className={`grid ${group.cols} gap-3.5`}>
+                    {group.items.map((item) => {
+                      const actualDims = assetDimensions[item.field];
+                      return (
+                        <div key={item.field} className="p-3 border border-slate-200/70 rounded-xl bg-slate-50/50 flex flex-col justify-between gap-3">
+                          <div className="flex items-start justify-between gap-1">
+                            <div className="min-w-0">
+                              <span className="text-2xs font-bold text-slate-700 block truncate">{item.label}</span>
+                              <span className="text-2xs font-semibold text-primary/80 block mt-0.5">{item.size}</span>
+                            </div>
+                            {data[item.field] && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setData((prev: any) => ({ ...prev, [item.field]: '' }));
+                                  setAssetDimensions(prev => ({ ...prev, [item.field]: null }));
+                                }}
+                                aria-label={`Remove ${item.label}`}
+                                className="p-1 text-slate-400 hover:text-emergency rounded-md transition-colors shrink-0"
+                                title="Remove asset"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
 
-                  <div className="h-16 bg-white border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center text-2xs font-semibold text-slate-300 px-2 relative">
-                    {data[item.field] ? (
-                      (item.field === 'splash_asset' || item.field === 'preloader_icon') && String(data[item.field]).includes('{') ? (
-                        <div className="flex flex-col items-center text-primary">
-                          <FileText className="w-4 h-4" />
-                          <span className="text-3xs font-bold mt-0.5">Lottie JSON</span>
+                          <div className="h-16 bg-white border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center text-2xs font-semibold text-slate-300 px-2 relative">
+                            {data[item.field] ? (
+                              (item.field === 'splash_asset' || item.field === 'preloader_icon') && String(data[item.field]).includes('{') ? (
+                                <div className="flex flex-col items-center text-primary">
+                                  <FileText className="w-4 h-4" />
+                                  <span className="text-3xs font-bold mt-0.5">Lottie JSON</span>
+                                </div>
+                              ) : (
+                                <BrandAssetImage
+                                  src={data[item.field]}
+                                  alt={item.label}
+                                  className="max-h-12 max-w-full object-contain"
+                                  onLoadDimensions={(dims) => setAssetDimensions(prev => ({ ...prev, [item.field]: dims }))}
+                                />
+                              )
+                            ) : (
+                              <span>No asset</span>
+                            )}
+                            {data[item.field] && actualDims && (
+                              <span className="absolute bottom-1 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-3xs font-bold leading-none">
+                                {actualDims.width} × {actualDims.height} px
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="w-full h-8 bg-white border border-slate-200 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer hover:bg-slate-50 transition-colors">
+                              <Upload className="w-3 h-3 text-slate-400" />
+                              <span className="text-2xs font-bold text-slate-600">{data[item.field] ? 'Replace' : 'Upload'}</span>
+                              <input
+                                type="file"
+                                accept={item.field === 'splash_asset' || item.field === 'preloader_icon' ? "image/*,.svg,image/svg+xml,.json" : "image/*,.svg,image/svg+xml"}
+                                className="hidden"
+                                onChange={e => {
+                                  handleFileChange(e, item.field);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <p className="text-2xs text-slate-400 text-center">{item.hint}</p>
+                          </div>
                         </div>
-                      ) : (
-                        <BrandAssetImage
-                          src={data[item.field]}
-                          alt={item.label}
-                          className="max-h-12 max-w-full object-contain"
-                          onLoadDimensions={(dims) => setAssetDimensions(prev => ({ ...prev, [item.field]: dims }))}
-                        />
-                      )
-                    ) : (
-                      <span>No asset</span>
-                    )}
-                    {data[item.field] && actualDims && (
-                      <span className="absolute bottom-1 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-3xs font-bold leading-none">
-                        {actualDims.width} × {actualDims.height} px
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="w-full h-8 bg-white border border-slate-200 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer hover:bg-slate-50 transition-colors">
-                      <Upload className="w-3 h-3 text-slate-400" />
-                      <span className="text-2xs font-bold text-slate-600">{data[item.field] ? 'Replace' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept={item.field === 'splash_asset' || item.field === 'preloader_icon' ? "image/*,.svg,image/svg+xml,.json" : "image/*,.svg,image/svg+xml"}
-                        className="hidden"
-                        onChange={e => handleFileChange(e, item.field)}
-                      />
-                    </label>
-                    <p className="text-2xs text-slate-400 text-center">{item.hint}</p>
+                      );
+                    })}
                   </div>
                 </div>
-                );
-              })}
+              ))}
             </div>
           </section>
 
@@ -480,23 +515,23 @@ function OrgSettingsManager({ showConfirm, showAlert }: { showConfirm: any, show
                   ].map((color) => {
                     const resolvedColor = data[color.field] || (DEFAULT_THEME_COLORS as any)[color.field];
                     return (
-                    <div key={color.field} className="space-y-1.5">
-                      <label className="text-2xs font-bold text-slate-600 block">{color.label}</label>
-                      <div className="flex items-center gap-2 bg-slate-50 px-2.5 h-10 rounded-xl border border-slate-200">
-                        <input
-                          type="color"
-                          value={resolvedColor}
-                          onChange={e => setData({ ...data, [color.field]: e.target.value })}
-                          className="w-6 h-6 rounded-md cursor-pointer border-0 bg-transparent p-0 shrink-0"
-                        />
-                        <input
-                          type="text"
-                          value={resolvedColor}
-                          onChange={e => setData({ ...data, [color.field]: e.target.value })}
-                          className="w-full bg-transparent border-none text-2xs font-mono font-bold text-slate-700 focus:outline-none p-0 uppercase"
-                        />
+                      <div key={color.field} className="space-y-1.5">
+                        <label className="text-2xs font-bold text-slate-600 block">{color.label}</label>
+                        <div className="flex items-center gap-2 bg-slate-50 px-2.5 h-10 rounded-xl border border-slate-200">
+                          <input
+                            type="color"
+                            value={resolvedColor}
+                            onChange={e => setData({ ...data, [color.field]: e.target.value })}
+                            className="w-6 h-6 rounded-md cursor-pointer border-0 bg-transparent p-0 shrink-0"
+                          />
+                          <input
+                            type="text"
+                            value={resolvedColor}
+                            onChange={e => setData({ ...data, [color.field]: e.target.value })}
+                            className="w-full bg-transparent border-none text-2xs font-mono font-bold text-slate-700 focus:outline-none p-0 uppercase"
+                          />
+                        </div>
                       </div>
-                    </div>
                     );
                   })}
                 </div>

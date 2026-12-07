@@ -269,19 +269,14 @@ export function BeneficiaryForm({
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({ ...formData, source: isTimeline ? 'website' : 'admin' })
       });
       const data = await res.json();
       if (data.status === 'success') {
-        // Trigger Welcome Email for new beneficiaries
-        if (!wasEdit && data.id && formData.email) {
-          if (triggerEmail) {
-            triggerEmail('welcome_mail', formData.email, {
-              name: `${formData.first_name} ${formData.last_name}`,
-              org: settings?.org_name || 'Our Healthcare Network'
-            });
-          }
-          emailSentRef.current = true;        }
+        // Trigger welcome email notice ONLY for website registrations (never admin panel registrations)
+        if (isTimeline && !wasEdit && data.id && formData.email) {
+          emailSentRef.current = true;
+        }
 
         if (variant === 'timeline') {
           // Public flow: in-place completion screen instead of navigating away

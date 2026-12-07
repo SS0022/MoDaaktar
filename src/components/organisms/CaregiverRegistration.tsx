@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Phone } from 'lucide-react';
 import { BrandAssetImage } from '@/src/components/atoms/Components';
 import { useOrg } from '@/src/contexts/OrgContext';
+import { useLang } from '@/src/i18n';
 import { CaregiverForm } from '@/src/components/organisms/admin/CaregiverForm';
 import { AdminDialog, AdminDialogState } from '@/src/components/organisms/admin/AdminDialog';
 import { AdminToast, AdminToastState } from '@/src/components/organisms/admin/AdminToast';
@@ -15,6 +16,10 @@ import { AdminToast, AdminToastState } from '@/src/components/organisms/admin/Ad
 export default function CaregiverRegistration() {
   const navigate = useNavigate();
   const { settings } = useOrg();
+  const { lang } = useLang();
+  const activeLoginLogo = lang === 'od'
+    ? (settings?.login_logo_or || settings?.login_logo)
+    : settings?.login_logo;
   const [dialog, setDialog] = useState<AdminDialogState>({ show: false, title: '', message: '', type: 'info' });
   const [toast, setToast] = useState<AdminToastState | null>(null);
 
@@ -45,9 +50,9 @@ export default function CaregiverRegistration() {
             >
               <ArrowLeft className="w-5 h-5 text-slate-700" />
             </button>
-            {settings?.login_logo ? (
+            {activeLoginLogo ? (
               <BrandAssetImage
-                src={settings.login_logo}
+                src={activeLoginLogo}
                 alt={settings?.org_name || 'MoDaaktar'}
                 className="h-8 w-auto object-contain hidden sm:block shrink-0"
               />

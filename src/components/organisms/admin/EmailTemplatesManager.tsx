@@ -23,17 +23,31 @@ function EmailTemplatesManager({ showConfirm, showAlert }: { showConfirm: any, s
   const defaultTemplates = [
     {
       id: 'welcome_mail',
-      name: 'Welcome Mail',
+      name: 'Beneficiary Welcome Mail',
       subject: 'Welcome to [OrgName] - Let\'s get started!',
-      body: 'Hi {{name}},\n\nWelcome to [OrgName]. We are excited to have you on board. Your account has been created successfully.\n\nYou can now log in and explore our services.\n\nRegards,\nTeam [OrgName]',
-      description: 'Sent to new users/caregivers upon registration.'
+      body: 'Hi {{name}},\n\nWelcome to [OrgName]. Your patient/beneficiary account has been created successfully.\n\nYou can now sign in with your mobile number via OTP and book verified doctors, clinics, and diagnostic services near you.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to new beneficiaries upon website registration.'
+    },
+    {
+      id: 'caregiver_welcome_mail',
+      name: 'Caregiver Registration Mail',
+      subject: 'Welcome to [OrgName] - Registration Received!',
+      body: 'Hello {{name}},\n\nThank you for registering as a {{type}} on [OrgName]. Our team is reviewing your profile and documents.\n\nOnce verified, your profile will be visible to patients in your area. You can sign in anytime using your registered mobile number via OTP.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to new caregivers/facilities upon website registration.'
     },
     {
       id: 'verified_mail',
-      name: 'Verified Mail',
+      name: 'Caregiver Verified Mail',
       subject: 'Profile Verified - [OrgName]',
       body: 'Hello {{name}},\n\nYour profile has been successfully verified by our administration team. You are now a trusted provider in our network.\n\nKeep providing excellent care!\n\nBest,\n[OrgName] Verification Team',
       description: 'Sent when a caregiver is approved by admin.'
+    },
+    {
+      id: 'booking_confirmation',
+      name: 'Booking Confirmation',
+      subject: 'Appointment Confirmed - [OrgName]',
+      body: 'Hi {{name}},\n\nYour appointment with {{provider}} on {{date}} ({{slot}}) is confirmed.\n\nThank you for choosing [OrgName].\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to patients when an appointment booking is confirmed.'
     },
     {
       id: 'password_reset',
@@ -131,68 +145,68 @@ function EmailTemplatesManager({ showConfirm, showAlert }: { showConfirm: any, s
       <AnimatePresence>
         {editingTemplate && (
           <FocusTrap onClose={() => setEditingTemplate(null)}>
-          <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-center justify-center p-4 animate-in fade-in duration-200">
-            <motion.div
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              onClick={() => setEditingTemplate(null)}
-              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 12 }}
-              className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
-            >
-              <form onSubmit={handleSave} className="flex flex-col max-h-[90vh]">
-                <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
-                  <div>
-                    <h3 className="text-base font-black text-slate-900">Edit Email Template</h3>
-                    <p className="text-2xs font-semibold text-slate-400">{editingTemplate.name}</p>
-                  </div>
-                  <button type="button" aria-label="Close modal" onClick={() => setEditingTemplate(null)} className="w-8 h-8 rounded-xl bg-slate-100 text-slate-500 hover:text-slate-900 transition-all flex items-center justify-center">
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="flex-1 p-6 overflow-y-auto custom-scrollbar space-y-4">
-                  <div className="space-y-1.5">
-                    <label className="text-2xs font-bold text-slate-500">Email Subject</label>
-                    <input
-                      type="text"
-                      required
-                      value={editingTemplate.subject || ''}
-                      onChange={e => setEditingTemplate({ ...editingTemplate, subject: e.target.value })}
-                      className="w-full h-10 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/15"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-2xs font-bold text-slate-500">Email Body (HTML Supported)</label>
-                      <span className="text-2xs font-semibold text-primary">Tokens: {'{{name}}, {{date}}, {{time}}, {{otp}}'}</span>
+            <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-center justify-center p-4 animate-in fade-in duration-200">
+              <motion.div
+                initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                onClick={() => setEditingTemplate(null)}
+                className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+              />
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 12 }}
+                className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+              >
+                <form onSubmit={handleSave} className="flex flex-col max-h-[90vh]">
+                  <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
+                    <div>
+                      <h3 className="text-base font-black text-slate-900">Edit Email Template</h3>
+                      <p className="text-2xs font-semibold text-slate-400">{editingTemplate.name}</p>
                     </div>
-                    <textarea
-                      required value={editingTemplate.body}
-                      onChange={e => setEditingTemplate({ ...editingTemplate, body: e.target.value })}
-                      className="w-full h-56 bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/15 transition-all resize-none"
-                    />
+                    <button type="button" aria-label="Close modal" onClick={() => setEditingTemplate(null)} className="w-8 h-8 rounded-xl bg-slate-100 text-slate-500 hover:text-slate-900 transition-all flex items-center justify-center">
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
-                </div>
 
-                <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/50 shrink-0 flex justify-end gap-2">
-                  <button type="button" onClick={() => setEditingTemplate(null)} className="px-4 h-9 bg-white border border-slate-200 text-slate-600 rounded-xl font-bold text-xs hover:bg-slate-50">
-                    Cancel
-                  </button>
-                  <Button
-                    type="submit" disabled={saving}
-                    variant="primary" className="px-5 h-9 text-xs flex items-center justify-center gap-2"
-                  >
-                    {saving ? <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    Save Template
-                  </Button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
+                  <div className="flex-1 p-6 overflow-y-auto custom-scrollbar space-y-4">
+                    <div className="space-y-1.5">
+                      <label className="text-2xs font-bold text-slate-500">Email Subject</label>
+                      <input
+                        type="text"
+                        required
+                        value={editingTemplate.subject || ''}
+                        onChange={e => setEditingTemplate({ ...editingTemplate, subject: e.target.value })}
+                        className="w-full h-10 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/15"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-2xs font-bold text-slate-500">Email Body (HTML Supported)</label>
+                        <span className="text-2xs font-semibold text-primary">Tokens: {'{{name}}, {{date}}, {{time}}, {{otp}}'}</span>
+                      </div>
+                      <textarea
+                        required value={editingTemplate.body}
+                        onChange={e => setEditingTemplate({ ...editingTemplate, body: e.target.value })}
+                        className="w-full h-56 bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary/15 transition-all resize-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/50 shrink-0 flex justify-end gap-2">
+                    <button type="button" onClick={() => setEditingTemplate(null)} className="px-4 h-9 bg-white border border-slate-200 text-slate-600 rounded-xl font-bold text-xs hover:bg-slate-50">
+                      Cancel
+                    </button>
+                    <Button
+                      type="submit" disabled={saving}
+                      variant="primary" className="px-5 h-9 text-xs flex items-center justify-center gap-2"
+                    >
+                      {saving ? <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      Save Template
+                    </Button>
+                  </div>
+                </form>
+              </motion.div>
+            </div>
           </FocusTrap>
         )}
       </AnimatePresence>

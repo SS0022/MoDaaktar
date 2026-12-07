@@ -6,7 +6,8 @@ import { Fragment, useEffect } from 'react';
 import { Bell, ChevronRight, Menu, Search, X } from 'lucide-react';
 import { Badge, EmptyState } from '@/src/components/atoms/Components';
 import { Tooltip } from '@/src/components/atoms/Tooltip';
-import { cn, formatDate } from '@/src/lib/utils';
+import { cn } from '@/src/lib/utils';
+import { NotificationsDrawer } from '@/src/components/organisms/NotificationsDrawer';
 import { DbStatusBadge, ITEMS_PER_PAGE } from './shared';
 import { MenuItem } from './AdminSidebar';
 
@@ -202,6 +203,7 @@ export function AdminHeader({
               <div ref={notificationsRef} className="relative">
                 <Tooltip content="Notifications" side="bottom">
                   <button
+                    type="button"
                     onClick={() => {
                       const newValue = !showNotificationsDropdown;
                       setShowNotificationsDropdown(newValue);
@@ -212,63 +214,39 @@ export function AdminHeader({
                       }
                     }}
                     aria-label="Notifications"
+                    aria-expanded={showNotificationsDropdown}
+                    aria-haspopup="dialog"
                     className={cn(
-                      "flex items-center justify-center w-10 h-10 border rounded-full transition-all relative",
+                      "flex items-center justify-center w-10 h-10 border rounded-full transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary relative",
                       showNotificationsDropdown
                         ? "bg-primary border-primary text-white"
                         : "bg-white border-slate-100 text-slate-500 hover:text-primary"
                     )}
                   >
-                    <Bell className="w-5 h-5" />
+                    <Bell className="w-5 h-5" aria-hidden="true" />
                     {hasUnreadNotifications && (
                       <span className="absolute top-0 right-0 w-3 h-3 bg-emergency rounded-full border-2 border-white animate-pulse" aria-hidden="true" />
                     )}
                     {hasUnreadNotifications && <span className="sr-only">Unread notifications</span>}
                   </button>
                 </Tooltip>
-                {showNotificationsDropdown && (
-                  <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 bg-white border border-slate-100 rounded-3xl shadow-2xl overflow-hidden z-[80]">
-                    <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-bold text-slate-900 uppercase tracking-wider">Notifications</p>
-                        <p className="text-2xs font-semibold text-slate-400">Recent system broadcasts</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowNotificationsDropdown(false);
-                          setIsAddingCaregiver(false);
-                          setActiveMenu('notifications');
-                        }}
-                        className="text-2xs font-bold uppercase tracking-widest text-primary hover:underline"
-                      >
-                        Manage All
-                      </button>
-                    </div>
-                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-50">
-                      {dropdownNotifications.length === 0 ? (
-                        <div className="px-6 py-10 text-center">
-                          <Bell className="w-7 h-7 text-slate-200 mx-auto mb-2" />
-                          <p className="text-xs font-bold text-slate-400">No active notifications</p>
-                        </div>
-                      ) : (
-                        dropdownNotifications.map((n: any) => (
-                          <div key={n.id} className="px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="text-xs font-black text-slate-900 line-clamp-1">{n.title || 'Notification'}</p>
-                              <span className="text-3xs font-bold text-slate-400 shrink-0">
-                                {n.created_at ? formatDate(n.created_at) : ''}
-                              </span>
-                            </div>
-                            <p className="text-2xs text-slate-500 mt-1 line-clamp-2">
-                              {String(n.message || '').replace(/<[^>]*>/g, '')}
-                            </p>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
+                <NotificationsDrawer
+                  open={showNotificationsDropdown}
+                  onClose={() => setShowNotificationsDropdown(false)}
+                  notifications={dropdownNotifications}
+                  title="Notifications"
+                  subtitle="Recent system broadcasts"
+                  emptyTitle="No active notifications"
+                  emptySubtitle="All system broadcasts and alerts will appear here."
+                  footerAction={{
+                    label: 'Manage All Notifications',
+                    onClick: () => {
+                      setShowNotificationsDropdown(false);
+                      setIsAddingCaregiver(false);
+                      setActiveMenu('notifications');
+                    },
+                  }}
+                />
               </div>
             </div>
           </div>

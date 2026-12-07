@@ -311,7 +311,12 @@ export default function AdminPanel() {
       if (globalSearchRef.current && !globalSearchRef.current.contains(e.target as Node)) {
         setShowGlobalSearchResults(false);
       }
-      if (notificationsRef.current && !notificationsRef.current.contains(e.target as Node)) {
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        notificationsRef.current &&
+        !notificationsRef.current.contains(targetEl) &&
+        !targetEl?.closest?.('[data-notifications-drawer="true"]')
+      ) {
         setShowNotificationsDropdown(false);
       }
     };

@@ -1,12 +1,13 @@
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Home, Compass, MapPin, User, WifiOff, Bell, X, Info, AlertTriangle, Zap, CalendarCheck, Wifi, RefreshCw } from 'lucide-react';
+import { Home, Compass, MapPin, User, WifiOff, Bell, CalendarCheck, Wifi, RefreshCw } from 'lucide-react';
 import { Link, useLocation, useNavigationType } from 'react-router-dom';
-import { cn, formatDate } from '@/src/lib/utils';
+import { cn } from '@/src/lib/utils';
 import { useOnlineStatus } from '@/src/hooks/useOnlineStatus';
 import { useOrg } from '@/src/contexts/OrgContext';
 import { useLang } from '@/src/i18n';
 import { BrandAssetImage } from '@/src/components/atoms/Components';
+import { NotificationsDrawer } from '@/src/components/organisms/NotificationsDrawer';
 
 interface AppLayoutProps {
   children: ReactNode;
@@ -194,205 +195,124 @@ export default function AppLayout({ children }: AppLayoutProps) {
           scrolled && "shadow-[0_4px_20px_rgba(15,23,42,0.08)]"
         )}>
           <div className="w-full max-w-[1440px] mx-auto px-4 py-3 lg:py-3.5 lg:px-8 flex items-center justify-between gap-4">
-          <Link to="/home" className="flex items-center gap-2.5 min-w-0">
-            {settings?.mobile_logo ? (
-              <BrandAssetImage
-                src={settings.mobile_logo}
-                alt={settings?.org_name || 'MoDaaktar'}
-                className="w-9 h-9 lg:w-10 lg:h-10 object-contain rounded-xl shrink-0"
-              />
-            ) : (
-              <div className="w-9 h-9 lg:w-10 lg:h-10 bg-primary rounded-xl flex items-center justify-center shadow-sm shadow-primary/20 shrink-0">
-                <span className="text-white text-base font-bold">M</span>
+            <Link to="/home" className="flex items-center gap-2.5 min-w-0">
+              {(lang === 'od' ? (settings?.mobile_logo_or || settings?.mobile_logo) : settings?.mobile_logo) ? (
+                <BrandAssetImage
+                  src={(lang === 'od' ? (settings?.mobile_logo_or || settings?.mobile_logo) : settings?.mobile_logo) as string}
+                  alt={settings?.org_name || 'MoDaaktar'}
+                  className="w-9 h-9 lg:w-10 lg:h-10 object-contain rounded-xl shrink-0"
+                />
+              ) : (
+                <div className="w-9 h-9 lg:w-10 lg:h-10 bg-primary rounded-xl flex items-center justify-center shadow-sm shadow-primary/20 shrink-0">
+                  <span className="text-white text-base font-bold">M</span>
+                </div>
+              )}
+              <div className="flex flex-col min-w-0">
+                <h1 className="font-heading font-bold text-lg tracking-tight text-slate-900 leading-tight truncate">
+                  {settings?.org_name || 'MoDaaktar'}
+                </h1>
+                <p className="text-[10px] font-semibold text-slate-500 leading-none truncate hidden lg:block">
+                  {t('Trusted Care Near You')}
+                </p>
               </div>
-            )}
-            <div className="flex flex-col min-w-0">
-              <h1 className="font-heading font-bold text-lg tracking-tight text-slate-900 leading-tight truncate">
-                {settings?.org_name || 'MoDaaktar'}
-              </h1>
-              <p className="text-[10px] font-semibold text-slate-500 leading-none truncate hidden lg:block">
-                {t('Trusted Care Near You')}
-              </p>
-            </div>
-          </Link>
+            </Link>
 
-          {/* Desktop inline navigation */}
-          <nav aria-label="Main navigation" className="hidden lg:flex items-center gap-1">
-            {desktopNavTabs.map((tab) => {
-              const IconComp = tab.icon;
-              return (
+            {/* Desktop inline navigation */}
+            <nav aria-label="Main navigation" className="hidden lg:flex items-center gap-1">
+              {desktopNavTabs.map((tab) => {
+                const IconComp = tab.icon;
+                return (
+                  <Link
+                    key={tab.label}
+                    to={tab.to}
+                    aria-current={tab.active ? 'page' : undefined}
+                    className={cn(
+                      "relative flex items-center gap-2 h-10 px-4 rounded-xl text-sm font-bold transition-colors active:scale-95",
+                      tab.active
+                        ? "text-primary"
+                        : "text-slate-500 hover:bg-slate-100/80 hover:text-primary"
+                    )}
+                  >
+                    {tab.active && (
+                      <motion.span
+                        layoutId="desktop-nav-pill"
+                        className="absolute inset-0 rounded-xl bg-primary/10 ring-1 ring-primary/15"
+                        transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+                      />
+                    )}
+                    <IconComp className="relative w-4 h-4" strokeWidth={tab.active ? 2.2 : 1.9} />
+                    <span className="relative">{tab.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Desktop-only profile button — distinct avatar-ish treatment */}
+              {activeProfileTab && (
                 <Link
-                  key={tab.label}
-                  to={tab.to}
-                  aria-current={tab.active ? 'page' : undefined}
+                  to={activeProfileTab.to}
+                  aria-current={activeProfileTab.active ? 'page' : undefined}
+                  aria-label={activeProfileTab.label}
                   className={cn(
-                    "relative flex items-center gap-2 h-10 px-4 rounded-xl text-sm font-bold transition-colors active:scale-95",
-                    tab.active
-                      ? "text-primary"
-                      : "text-slate-500 hover:bg-slate-100/80 hover:text-primary"
+                    "hidden lg:flex items-center gap-2 h-11 pl-1.5 pr-3.5 rounded-xl border transition-all active:scale-95",
+                    activeProfileTab.active
+                      ? "bg-primary/5 border-primary/20 text-primary"
+                      : "bg-white border-slate-200/70 text-slate-600 hover:border-primary/20 hover:bg-primary/5 hover:text-primary"
                   )}
                 >
-                  {tab.active && (
-                    <motion.span
-                      layoutId="desktop-nav-pill"
-                      className="absolute inset-0 rounded-xl bg-primary/10 ring-1 ring-primary/15"
-                      transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-                    />
-                  )}
-                  <IconComp className="relative w-4 h-4" strokeWidth={tab.active ? 2.2 : 1.9} />
-                  <span className="relative">{tab.label}</span>
+                  <span className={cn(
+                    "w-8 h-8 rounded-full flex items-center justify-center shrink-0",
+                    activeProfileTab.active ? "bg-primary text-white" : "bg-primary/10 text-primary"
+                  )}>
+                    <User className="w-4 h-4" strokeWidth={2} />
+                  </span>
+                  <span className="text-xs font-bold leading-none">{activeProfileTab.label}</span>
                 </Link>
-              );
-            })}
-          </nav>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Desktop-only profile button — distinct avatar-ish treatment */}
-            {activeProfileTab && (
-              <Link
-                to={activeProfileTab.to}
-                aria-current={activeProfileTab.active ? 'page' : undefined}
-                aria-label={activeProfileTab.label}
-                className={cn(
-                  "hidden lg:flex items-center gap-2 h-11 pl-1.5 pr-3.5 rounded-xl border transition-all active:scale-95",
-                  activeProfileTab.active
-                    ? "bg-primary/5 border-primary/20 text-primary"
-                    : "bg-white border-slate-200/70 text-slate-600 hover:border-primary/20 hover:bg-primary/5 hover:text-primary"
-                )}
-              >
-                <span className={cn(
-                  "w-8 h-8 rounded-full flex items-center justify-center shrink-0",
-                  activeProfileTab.active ? "bg-primary text-white" : "bg-primary/10 text-primary"
-                )}>
-                  <User className="w-4 h-4" strokeWidth={2} />
-                </span>
-                <span className="text-xs font-bold leading-none">{activeProfileTab.label}</span>
-              </Link>
-            )}
-            <button
-              type="button"
-              onClick={toggleLang}
-              aria-label="Switch language"
-              className="h-11 px-3 bg-primary/10 border border-primary/20 rounded-xl flex items-center justify-center transition-all hover:bg-primary/15 active:scale-95"
-              id="lang-toggle"
-            >
-              <span className="text-xs font-bold text-primary">{lang === 'en' ? 'ଓଡ଼ିଆ' : 'English'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowNotifSheet(true);
-                markAllRead();
-              }}
-              aria-label="Notifications"
-              className="w-11 h-11 bg-slate-50 border border-slate-200/70 rounded-xl flex items-center justify-center transition-all hover:bg-slate-100 active:scale-95 relative"
-            >
-              <Bell className="w-4 h-4 text-slate-600" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-emergency text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-white">
-                  {unreadCount}
-                </span>
               )}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={toggleLang}
+                aria-label="Switch language"
+                className="h-11 px-3 bg-primary/10 border border-primary/20 rounded-xl flex items-center justify-center transition-all hover:bg-primary/15 active:scale-95"
+                id="lang-toggle"
+              >
+                <span className="text-xs font-bold text-primary">{lang === 'en' ? 'ଓଡ଼ିଆ' : 'English'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotifSheet(true);
+                  markAllRead();
+                }}
+                aria-label={t('Notifications')}
+                aria-expanded={showNotifSheet}
+                aria-haspopup="dialog"
+                className="w-11 h-11 bg-slate-50 border border-slate-200/70 rounded-xl flex items-center justify-center transition-all hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-95 relative"
+              >
+                <Bell className="w-4 h-4 text-slate-600" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-emergency text-white text-[10px] font-bold rounded-full flex items-center justify-center border-2 border-white">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
         </header>
       )}
 
-      {/* Notification Sheet Overlay */}
-      <AnimatePresence>
-        {showNotifSheet && (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setShowNotifSheet(false)}
-              className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[100]"
-            />
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('Notifications')}
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
-              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="fixed top-0 right-0 h-full w-[85%] max-w-sm bg-white z-[110] shadow-2xl flex flex-col"
-            >
-              <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-primary/10 rounded-xl flex items-center justify-center">
-                    <Bell className="w-5 h-5 text-primary" />
-                  </div>
-                  <div>
-                    <h3 className="font-black text-slate-900 uppercase tracking-tight italic">{t('Notifications')}</h3>
-                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">{t('Global Broadcasts')}</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Close notifications"
-                  onClick={() => setShowNotifSheet(false)}
-                  className="w-11 h-11 flex items-center justify-center hover:bg-slate-200 rounded-xl transition-colors"
-                >
-                  <X className="w-5 h-5 text-slate-500" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {notifications.length > 0 ? notifications.map((n) => (
-                  <motion.div
-                    key={n.id}
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="p-5 rounded-2xl bg-white border border-slate-100 shadow-sm relative overflow-hidden group"
-                  >
-                    <div className={cn(
-                      "absolute top-0 left-0 w-1 h-full",
-                      n.type === 'alert' ? "bg-emergency" :
-                        n.type === 'promotion' ? "bg-amber-400" :
-                          "bg-primary"
-                    )} />
-                    <div className="flex items-start gap-4">
-                      <div className={cn(
-                        "w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border",
-                        n.type === 'alert' ? "bg-emergency/5 border-emergency/10 text-emergency" :
-                          n.type === 'promotion' ? "bg-amber-50 border-amber-100 text-amber-500" :
-                            "bg-primary/5 border-primary/10 text-primary"
-                      )}>
-                        {n.type === 'alert' ? <AlertTriangle className="w-5 h-5" /> :
-                          n.type === 'promotion' ? <Zap className="w-5 h-5 fill-amber-500/20" /> :
-                            <Info className="w-5 h-5" />}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <h4 className="font-black text-slate-900 text-sm italic line-clamp-1">{n.title}</h4>
-                          <span className="text-[8px] font-black text-slate-300 uppercase shrink-0">
-                            {formatDate(n.created_at)}
-                          </span>
-                        </div>
-                        <p className="text-[12px] font-bold text-slate-500 leading-relaxed">{n.message}</p>
-                      </div>
-                    </div>
-                  </motion.div>
-                )) : (
-                  <div className="flex flex-col items-center justify-center py-20 text-center space-y-4">
-                    <div className="w-16 h-16 bg-slate-50 rounded-3xl flex items-center justify-center opacity-30">
-                      <Bell className="w-8 h-8 text-slate-300" />
-                    </div>
-                    <p className="text-[10px] font-black text-slate-300 uppercase tracking-widest italic">{t('All systems clear. No records found.')}</p>
-                  </div>
-                )}
-              </div>
-
-              <div className="p-6 border-t border-slate-100 bg-slate-50/30">
-                <p className="text-[8px] font-black text-center text-slate-400 uppercase tracking-[0.3em]">{t('Encrypted Transmission • Distributed Network')}</p>
-              </div>
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      {/* Notification Drawer */}
+      <NotificationsDrawer
+        open={showNotifSheet}
+        onClose={() => setShowNotifSheet(false)}
+        notifications={notifications}
+        title={t('Notifications')}
+        subtitle={t('Recent updates and alerts')}
+        emptyTitle={t('All systems clear. No records found.')}
+        emptySubtitle={t('New health updates and alerts will appear here.')}
+        closeLabel={t('Close notifications')}
+      />
 
       {/* Main Content */}
       <main className={cn(
