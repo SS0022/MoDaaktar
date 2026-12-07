@@ -106,15 +106,20 @@ function CalendarPanel({
   value,
   onSelect,
   onClear,
+  maxDate,
 }: {
   value: string;
   onSelect: (isoDate: string) => void;
   onClear?: () => void;
+  maxDate?: string;
 }) {
   const now = new Date();
   const parsed = parseDateStr(value);
-  const [viewYear, setViewYear] = useState(parsed?.year ?? now.getFullYear());
-  const [viewMonth, setViewMonth] = useState(parsed?.month ?? now.getMonth());
+  const maxParsed = parseDateStr(maxDate);
+  const defaultYear = parsed?.year ?? maxParsed?.year ?? now.getFullYear();
+  const defaultMonth = parsed?.month ?? maxParsed?.month ?? now.getMonth();
+  const [viewYear, setViewYear] = useState(defaultYear);
+  const [viewMonth, setViewMonth] = useState(defaultMonth);
 
   useEffect(() => {
     const p = parseDateStr(value);
@@ -129,8 +134,11 @@ function CalendarPanel({
   const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
   const currentYear = now.getFullYear();
+  const maxYear = maxParsed ? maxParsed.year : currentYear + 5;
   const years: number[] = [];
-  for (let y = currentYear + 5; y >= 1920; y--) years.push(y);
+  for (let y = maxYear; y >= 1920; y--) years.push(y);
+
+  const atMaxMonth = !!(maxParsed && (viewYear > maxParsed.year || (viewYear === maxParsed.year && viewMonth >= maxParsed.month)));
 
   const prevMonth = () => {
     if (viewMonth === 0) {
@@ -142,6 +150,7 @@ function CalendarPanel({
   };
 
   const nextMonth = () => {
+    if (atMaxMonth) return;
     if (viewMonth === 11) {
       setViewMonth(0);
       setViewYear(y => y + 1);
@@ -170,13 +179,20 @@ function CalendarPanel({
             aria-label="Select month"
             className="h-7 bg-slate-50 border border-slate-200 rounded-lg px-2 text-[11px] font-bold text-slate-700 focus:outline-none focus:border-primary"
           >
-            {MONTHS.map((m, idx) => (
-              <option key={m} value={idx}>{m}</option>
-            ))}
+            {MONTHS.map((m, idx) => {
+              if (maxParsed && viewYear === maxParsed.year && idx > maxParsed.month) return null;
+              return <option key={m} value={idx}>{m}</option>;
+            })}
           </select>
           <select
             value={viewYear}
-            onChange={e => setViewYear(Number(e.target.value))}
+            onChange={e => {
+              const nextY = Number(e.target.value);
+              setViewYear(nextY);
+              if (maxParsed && nextY === maxParsed.year && viewMonth > maxParsed.month) {
+                setViewMonth(maxParsed.month);
+              }
+            }}
             aria-label="Select year"
             className="h-7 bg-slate-50 border border-slate-200 rounded-lg px-2 text-[11px] font-bold text-slate-700 focus:outline-none focus:border-primary"
           >
@@ -189,8 +205,9 @@ function CalendarPanel({
         <button
           type="button"
           onClick={nextMonth}
+          disabled={atMaxMonth}
           aria-label="Next month"
-          className="w-7 h-7 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200/70 flex items-center justify-center text-slate-600 transition-colors shrink-0"
+          className="w-7 h-7 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200/70 flex items-center justify-center text-slate-600 transition-colors shrink-0 disabled:opacity-30 disabled:pointer-events-none"
         >
           <ChevronRight className="w-3.5 h-3.5" />
         </button>
@@ -211,6 +228,9 @@ function CalendarPanel({
         {Array.from({ length: daysInMonth }).map((_, i) => {
           const day = i + 1;
           const iso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          if (maxDate && iso > maxDate) {
+            return <div key={iso} className="h-8" />;
+          }
           const isSelected = parsed && parsed.year === viewYear && parsed.month === viewMonth && parsed.day === day;
           const isToday = iso === todayIso;
           return (
@@ -235,13 +255,15 @@ function CalendarPanel({
 
       {/* Quick Footer */}
       <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-        <button
-          type="button"
-          onClick={() => onSelect(todayIso)}
-          className="text-[11px] font-bold text-primary hover:underline"
-        >
-          Today
-        </button>
+        {(!maxDate || todayIso <= maxDate) ? (
+          <button
+            type="button"
+            onClick={() => onSelect(todayIso)}
+            className="text-[11px] font-bold text-primary hover:underline"
+          >
+            Today
+          </button>
+        ) : <span />}
         {onClear && (
           <button
             type="button"
@@ -264,6 +286,7 @@ interface DatePickerProps {
   className?: string;
   error?: boolean;
   clearable?: boolean;
+  maxDate?: string;
   'aria-invalid'?: boolean;
   'aria-label'?: string;
 }
@@ -276,6 +299,7 @@ export function DatePicker({
   className,
   error = false,
   clearable = false,
+  maxDate,
   'aria-invalid': ariaInvalid,
   'aria-label': ariaLabel,
 }: DatePickerProps) {
@@ -301,8 +325,8 @@ export function DatePicker({
           aria-invalid={ariaInvalid}
           onClick={() => setOpen(prev => !prev)}
           className={cn(
-            'w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold flex items-center justify-between gap-2 transition-colors focus:outline-none focus:ring-2',
-            error ? 'border-emergency focus:ring-emergency/20' : 'border-slate-200 focus:ring-primary/15 focus:border-primary',
+            'app-picker-trigger w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold flex items-center justify-between gap-2 transition-colors focus:outline-none focus:ring-2',
+            error ? 'border-emergency focus:ring-emergency/20' : open ? 'border-primary ring-2 ring-primary/15' : 'border-slate-200 focus:ring-primary/15 focus:border-primary',
             display ? 'text-slate-700' : 'text-slate-400',
             className
           )}
@@ -340,6 +364,7 @@ export function DatePicker({
         >
           <CalendarPanel
             value={value}
+            maxDate={maxDate}
             onSelect={(iso) => {
               onChange(iso);
               setOpen(false);
@@ -407,8 +432,8 @@ export function TimePicker({
         aria-label={ariaLabel || placeholder}
         onClick={() => setOpen(prev => !prev)}
         className={cn(
-          'w-full h-10 bg-white border rounded-xl px-3 text-xs font-bold flex items-center justify-between gap-2 transition-colors focus:outline-none focus:ring-2',
-          error ? 'border-emergency focus:ring-emergency/20' : 'border-slate-200 focus:ring-primary/15 focus:border-primary',
+          'app-picker-trigger w-full h-10 bg-slate-50 border rounded-xl px-3.5 text-xs font-semibold flex items-center justify-between gap-2 transition-colors focus:outline-none focus:ring-2',
+          error ? 'border-emergency focus:ring-emergency/20' : open ? 'border-primary ring-2 ring-primary/15' : 'border-slate-200 focus:ring-primary/15 focus:border-primary',
           display ? 'text-slate-700' : 'text-slate-400',
           className
         )}
@@ -426,23 +451,28 @@ export function TimePicker({
             coords.ready ? 'opacity-100' : 'opacity-0'
           )}
         >
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 border-b border-slate-100 pb-2">
-            <span>Select Time</span>
-            <span className="text-primary">{formatTimeDisplay(value || '09:00')}</span>
+          <div className="flex items-center justify-between text-xs font-bold text-slate-700 border-b border-slate-100 pb-2.5">
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-primary" />
+              Select Time
+            </span>
+            <span className="text-[11px] font-bold text-primary bg-primary/10 px-2.5 py-0.5 rounded-full">
+              {formatTimeDisplay(value || '09:00')}
+            </span>
           </div>
 
           <div className="grid grid-cols-3 gap-2">
             <div className="space-y-1">
               <span className="text-[10px] font-bold text-slate-400 block text-center">Hr</span>
-              <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+              <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5 custom-scrollbar">
                 {[12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(h => (
                   <button
                     key={h}
                     type="button"
                     onClick={() => setTime(h, minute, period)}
                     className={cn(
-                      'w-full py-1 rounded-lg text-[11px] font-bold transition-colors',
-                      h12 === h ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-100'
+                      'w-full py-1.5 rounded-xl text-[11px] font-bold transition-colors',
+                      h12 === h ? 'bg-primary text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
                     )}
                   >
                     {String(h).padStart(2, '0')}
@@ -460,8 +490,8 @@ export function TimePicker({
                     type="button"
                     onClick={() => setTime(h12, m, period)}
                     className={cn(
-                      'w-full py-1 rounded-lg text-[11px] font-bold transition-colors',
-                      minute === m ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-100'
+                      'w-full py-1.5 rounded-xl text-[11px] font-bold transition-colors',
+                      minute === m ? 'bg-primary text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
                     )}
                   >
                     {String(m).padStart(2, '0')}
@@ -479,8 +509,8 @@ export function TimePicker({
                     type="button"
                     onClick={() => setTime(h12, minute, p)}
                     className={cn(
-                      'w-full py-1.5 rounded-lg text-[11px] font-bold transition-colors',
-                      period === p ? 'bg-primary text-white' : 'text-slate-600 hover:bg-slate-100'
+                      'w-full py-1.5 rounded-xl text-[11px] font-bold transition-colors',
+                      period === p ? 'bg-primary text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
                     )}
                   >
                     {p}
@@ -494,7 +524,7 @@ export function TimePicker({
             <button
               type="button"
               onClick={close}
-              className="px-3 h-7 bg-primary text-white rounded-lg text-[11px] font-bold hover:brightness-110"
+              className="px-4 h-8 bg-primary text-white rounded-xl text-xs font-bold hover:brightness-110 shadow-xs"
             >
               Done
             </button>

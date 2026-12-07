@@ -16,17 +16,33 @@ export function SmartAIAssistant({ onApply, currentText, contextPrompt = "Rewrit
   const [loading, setLoading] = useState(false);
   const [generatedText, setGeneratedText] = useState("");
   const [customPrompt, setCustomPrompt] = useState(contextPrompt);
+  const [aiError, setAiError] = useState("");
 
   if (!settings?.enable_smart_ai) return null;
 
   const handleGenerate = async () => {
     setLoading(true);
-    // In a real app, this would call your backend endpoint which randomly picks a key from gemini_api_keys
-    // For now, we simulate the AI generation.
-    setTimeout(() => {
-      setGeneratedText(`Here is a smart AI generated text simulating the rewrite for: "${currentText.substring(0, 20)}..."\n\nOptimized with prompt: ${customPrompt}`);
+    setAiError("");
+    setGeneratedText("");
+    try {
+      const res = await fetch('/api/ai/assist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: `${customPrompt}\n\nCurrent text: ${currentText || '(empty)'}`
+        })
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.status === 'success' && json.text) {
+        setGeneratedText(json.text);
+      } else {
+        setAiError(json?.message || 'AI is not configured right now. Please write your text manually.');
+      }
+    } catch {
+      setAiError('AI is not configured right now. Please write your text manually.');
+    } finally {
       setLoading(false);
-    }, 1500);
+    }
   };
 
   return (
@@ -64,6 +80,12 @@ export function SmartAIAssistant({ onApply, currentText, contextPrompt = "Rewrit
                 placeholder="What should the AI do?"
               />
             </div>
+
+            {aiError && (
+              <p role="alert" className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-100 rounded-xl px-3 py-2">
+                {aiError}
+              </p>
+            )}
 
             {generatedText && (
               <div className="space-y-2 border-t border-slate-100 pt-4 animate-in fade-in">

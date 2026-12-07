@@ -1,95 +1,649 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowLeft, Phone, MessageCircle, MapPin, CheckCircle2, Clock, ShieldCheck, Mail, Navigation, Share2, Pencil, Zap, ExternalLink } from 'lucide-react';
-import { Badge, Button } from '@/src/components/atoms/Components';
-import { Tooltip } from '@/src/components/atoms/Tooltip';
-import { formatDate } from '@/src/lib/utils';
+import {
+  ArrowLeft, Phone, MapPin, CheckCircle2, Clock,
+  Navigation, Share2, Zap, Star, CalendarCheck, X, Building2, Stethoscope, ChevronRight
+} from 'lucide-react';
+import { Badge, Button, WhatsAppButton, WhatsAppIcon } from '@/src/components/atoms/Components';
+import { ToastBanner, ToastState } from '@/src/components/atoms/Toast';
+import { cn } from '@/src/lib/utils';
 import { useParams, useNavigate } from 'react-router-dom';
-import { motion } from 'motion/react';
-import HealthMap from '@/src/components/atoms/HealthMap';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, FormEvent } from 'react';
 import { Share } from '@capacitor/share';
+import { useLang } from '@/src/i18n';
+import { useBackOnline } from '@/src/hooks/useOnlineStatus';
+
+const WEEKDAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DAY_FULL_NAMES: Record<string, string> = {
+  mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday',
+  fri: 'Friday', sat: 'Saturday', sun: 'Sunday',
+};
+
+// 12-hour time formatting for schedule slots ("09:00-17:00" -> "9:00 AM - 5:00 PM")
+function to12h(raw: string): string {
+  const t = raw.trim();
+  const m = t.match(/^(\d{1,2})(?::(\d{2}))?/);
+  if (!m) return t;
+  let h = parseInt(m[1], 10);
+  const min = m[2] || '00';
+  if (Number.isNaN(h)) return t;
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12;
+  if (h === 0) h = 12;
+  return `${h}:${min} ${ap}`;
+}
+
+function parseSlots(raw: any): string[] {
+  if (!raw) return [];
+  let arr: any = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      arr = raw.split(',').map((s: string) => s.trim()).filter(Boolean);
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((ts: any) => (typeof ts === 'string' ? ts : ts?.start && ts?.end ? `${ts.start}-${ts.end}` : ''))
+    .filter(Boolean);
+}
+
+function formatSlot12(slot: string): string {
+  return slot
+    .split('-')
+    .map(part => to12h(part))
+    .join(' – ');
+}
+
+// ---------- Booking helpers ----------
+
+function ymd(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// Upcoming bookable days: today + the next 6 days
+function upcomingDates(count = 7): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    out.push(ymd(d));
+  }
+  return out;
+}
+
+function dateLabel(dateStr: string): string {
+  const d = new Date(dateStr + 'T00:00:00');
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const diff = Math.round((d.getTime() - today.getTime()) / 86400000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Tomorrow';
+  return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+// Short weekday key ('mon'..'sun') for a YYYY-MM-DD date
+function weekdayKey(dateStr: string): string {
+  const jsDay = new Date(dateStr + 'T00:00:00').getDay();
+  return WEEKDAY_ORDER[jsDay === 0 ? 6 : jsDay - 1].toLowerCase();
+}
+
+// End time of a "9:00 AM – 1:00 PM" slot as minutes since midnight
+function slotEndMinutes(slot12: string): number {
+  const parts = slot12.split('–').map(s => s.trim());
+  const end = parts[parts.length - 1] || '';
+  const m = end.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+  if (!m) return 24 * 60;
+  let h = parseInt(m[1], 10) % 12;
+  if (/pm/i.test(m[3])) h += 12;
+  return h * 60 + parseInt(m[2], 10);
+}
+
+// Bookable slots for a location on a date; today's elapsed slots are removed.
+// 24/7 locations use the free-form time picker (any upcoming time is valid).
+function slotsForDate(loc: any, dateStr: string): { slots: string[]; is24x7: boolean } {
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const isToday = dateStr === ymd(now);
+  if (loc.schedules.some((s: any) => s.is24x7)) {
+    return { slots: [], is24x7: true };
+  }
+  const day = weekdayKey(dateStr);
+  const sig = new Set<string>();
+  for (const s of loc.schedules) {
+    if (s.is24x7) continue;
+    if ((s.days || []).includes(day)) {
+      for (const sl of s.slots12 || []) sig.add(sl);
+    }
+  }
+  let slots = Array.from(sig);
+  if (isToday) {
+    slots = slots.filter(sl => slotEndMinutes(sl) > nowMin);
+  }
+  return { slots, is24x7: false };
+}
+
+// Compress consecutive weekdays into ranges: ["mon","tue","wed","fri"] -> ["Monday – Wednesday","Friday"]
+function compressDays(days: string[]): string[] {
+  const norm = (days || []).map((d: any) => String(d).trim().slice(0, 3).toLowerCase());
+  const present = WEEKDAY_ORDER.map(d => d.toLowerCase()).filter(d => norm.includes(d));
+  const runs: string[][] = [];
+  let run: string[] = [];
+  for (const d of present) {
+    const idx = WEEKDAY_ORDER.findIndex(w => w.toLowerCase() === d);
+    const last = run[run.length - 1];
+    const lastIdx = last ? WEEKDAY_ORDER.findIndex(w => w.toLowerCase() === last) : -99;
+    if (run.length === 0 || idx === lastIdx + 1) run.push(d);
+    else { runs.push(run); run = [d]; }
+  }
+  if (run.length) runs.push(run);
+  return runs.map(r => (r.length === 1
+    ? DAY_FULL_NAMES[r[0]]
+    : `${DAY_FULL_NAMES[r[0]]} – ${DAY_FULL_NAMES[r[r.length - 1]]}`));
+}
+
+// Group days that share the identical slot set: [{ label: 'Monday – Friday', slots: ['9:00 AM – 5:00 PM'] }]
+function buildDayGroups(schedules: any[]): { label: string; slots: string[] }[] {
+  const daySlots = new Map<string, string>();
+  for (const sch of schedules || []) {
+    if (sch.is24x7) continue;
+    for (const d of sch.days || []) {
+      daySlots.set(String(d).trim().slice(0, 3).toLowerCase(), (sch.slots12 || []).join('|'));
+    }
+  }
+  const groups = new Map<string, string[]>();
+  for (const [d, sig] of daySlots) {
+    if (!groups.has(sig)) groups.set(sig, []);
+    groups.get(sig)!.push(d);
+  }
+  return Array.from(groups.entries())
+    .map(([sig, days]) => ({ label: compressDays(days).join(', '), slots: sig ? sig.split('|') : [] }))
+    .sort((a, b) => {
+      const ia = WEEKDAY_ORDER.findIndex(w => a.label.toLowerCase().includes(w.toLowerCase()));
+      const ib = WEEKDAY_ORDER.findIndex(w => b.label.toLowerCase().includes(w.toLowerCase()));
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
+}
+
+function splitList(value: any): string[] {
+  return String(value || '')
+    .split(/\r?\n|,|;/)
+    .map((s: string) => s.trim())
+    .filter(Boolean);
+}
 
 export default function ProfileScreen() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { t } = useLang();
   const [loading, setLoading] = useState(true);
   const [caregiver, setCaregiver] = useState<any>(null);
-  
+  // Bumped to force a full re-fetch when internet is restored after offline
+  const [reloadTick, setReloadTick] = useState(0);
+  useBackOnline(() => setReloadTick(t => t + 1));
+
+  // User's coordinates for per-location distance ("You are X km away")
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  useEffect(() => {
+    const savedType = localStorage.getItem('user_location_type');
+    const savedValue = localStorage.getItem('user_location_value');
+    const savedLng = localStorage.getItem('user_location_lng');
+    if (savedType === 'lat' && savedValue && savedLng) {
+      const lat = Number(savedValue);
+      const lng = Number(savedLng);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        setUserCoords({ lat, lng });
+        return;
+      }
+    }
+    // No saved coordinates — ask the browser silently once
+    if ('geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+        () => { /* permission denied / unavailable — no distance shown */ },
+        { timeout: 8000, enableHighAccuracy: true }
+      );
+    }
+  }, []);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [bannerError, setBannerError] = useState(false);
+  const [avatarError, setAvatarError] = useState(false);
+
+  // Ratings state
+  const [avgRating, setAvgRating] = useState(0);
+  const [totalRatings, setTotalRatings] = useState(0);
+  const [reviews, setReviews] = useState<any[]>([]);
+  const [selectedStar, setSelectedStar] = useState(0);
+  const [reviewText, setReviewText] = useState('');
+  const [ratingSubmitting, setRatingSubmitting] = useState(false);
+  // Rating eligibility: only users who called / booked this caregiver may rate
+  const [canRate, setCanRate] = useState(false);
+  const [userRatingPending, setUserRatingPending] = useState(false);
+  const [isOwnProfileView, setIsOwnProfileView] = useState(false);
+
+  // Booking modal state (WhatsApp-booking form)
+  const [bookingModal, setBookingModal] = useState<{ open: boolean }>({ open: false });
+  const [bookingLocIdx, setBookingLocIdx] = useState(0);
+  const [bookingDate, setBookingDate] = useState('');
+  const [bookingSlot, setBookingSlot] = useState('');   // 12-hour slot label or formatted time
+  const [bookingTime, setBookingTime] = useState('');   // raw time input for 24/7 locations
+  const [bookingName, setBookingName] = useState('');
+  const [bookingMobile, setBookingMobile] = useState('');
+  const [bookingNotes, setBookingNotes] = useState('');
+  const [bookingSubmitting, setBookingSubmitting] = useState(false);
+  const [confirmedBooking, setConfirmedBooking] = useState<any>(null);
+
+  // Fullscreen photo viewer (WhatsApp profile-pic style)
+  const [photoViewer, setPhotoViewer] = useState<string | null>(null);
+
+  const userType = localStorage.getItem('user_type');
+  const beneficiaryId = localStorage.getItem('beneficiary_id');
+  const caregiverId = localStorage.getItem('caregiver_id');
+  const isOwner = caregiverId === id;
+  const isBeneficiary = userType === 'BENEFICIARY' && Boolean(beneficiaryId);
+
   const handleShare = async () => {
     if (!caregiver) return;
     try {
       await Share.share({
         title: caregiver.name,
-        text: `Consulting ${caregiver.name} (${caregiver.type}) via MoDaaktar Healthcare Portal.`,
+        text: `Consulting ${caregiver.name} (${caregiver.type}) via MoDaaktar.`,
         url: window.location.href,
-        dialogTitle: 'Share Provider Profile',
+        dialogTitle: t('Share Provider Profile'),
       });
-    } catch (e) {
-      console.error('Share failed', e);
-      // Fallback for browsers that don't support Capacitor Share (though it usually fallbacks to navigator.share)
+    } catch {
       if (navigator.share) {
         navigator.share({
-           title: caregiver.name,
-           text: caregiver.type,
-           url: window.location.href
-        }).catch(err => console.error(err));
+          title: caregiver.name,
+          text: caregiver.type,
+          url: window.location.href,
+        }).catch(() => { });
       }
     }
   };
 
+  const fetchRatings = async () => {
+    if (!id) return;
+    try {
+      const qs = beneficiaryId ? `?beneficiary_id=${encodeURIComponent(beneficiaryId)}` : '';
+      const res = await fetch(`/api/caregivers/${id}/ratings${qs}`);
+      const json = await res.json();
+      if (json.status === 'success' && json.data) {
+        setAvgRating(Number(json.data.avg_rating || 0));
+        setTotalRatings(Number(json.data.total_ratings || 0));
+        setReviews(json.data.reviews || []);
+        setCanRate(Boolean(json.data.can_rate));
+        setIsOwnProfileView(Boolean(json.data.is_self));
+        setUserRatingPending(json.data.user_rating ? json.data.user_rating.is_approved === false : false);
+        if (json.data.user_rating) {
+          setSelectedStar(Number(json.data.user_rating.rating || 0));
+          setReviewText(json.data.user_rating.review || '');
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
-    if (id) {
-      setLoading(true);
-      fetch(`/api/caregivers/${id}`)
-        .then(res => res.json())
-        .then(json => {
-          if (json.status === 'success') {
-            const data = json.data;
-            // Map DB data to match the UI expectations
-            const mapped = {
-              id: data.id.toString(),
-              name: data.business_name || `${data.profile?.first_name || ''} ${data.profile?.last_name || ''}`.trim(),
-              type: data.type_name || 'Provider',
-              category: data.caregiver_type_id === 1 ? 'doctor' : 
-                        data.caregiver_type_id === 2 ? 'hospital' :
-                        data.caregiver_type_id === 4 ? 'diagnostic' :
-                        data.caregiver_type_id === 3 ? 'ambulance' : 'doctor',
-              availability_summary: data.availability && data.availability.length > 0 ? 
-                `Present at ${data.availability.length} Regional Location${data.availability.length > 1 ? 's' : ''}` : 
-                'Registry Pending',
-              availability: data.availability || [],
-              address: data.profile?.address || 'Bhubaneswar, Odisha',
-              phone: data.mobile,
-              whatsapp: data.mobile,
-              isVerified: data.is_active === 1,
-              specialties: data.specialities_names || [],
-              profile_photo: data.profile?.profile_photo,
-              coords: [20.2961, 85.8245] as [number, number]
-            };
-            setCaregiver(mapped);
+    if (!id) return;
+    setLoading(true);
+    // Reset per-profile state so a previous caregiver's data never leaks
+    setSelectedStar(0);
+    setReviewText('');
+    setBannerError(false);
+    setAvatarError(false);
+    fetch(`/api/caregivers/${id}`)
+      .then(res => res.json())
+      .then(json => {
+        if (json.status === 'success') {
+          const data = json.data;
+          const profile = data.profile || {};
+          const typeName = data.type_name || 'Provider';
+          const isIndividual = /individual/i.test(typeName);
+
+          // Availability rows carry location + schedule + highlight together.
+          const availability = Array.isArray(data.availability) ? data.availability : [];
+
+          // Regional USP / highlight: shown directly, without a label.
+          const usp = availability
+            .map((a: any) => (a.special_attraction || '').trim())
+            .find(Boolean) || null;
+
+          // Group availability rows into locations (single or multiple).
+          const locMap = new Map<string, any>();
+          for (const a of availability) {
+            const key = String(a.location_id || a.address || a.city || 'loc');
+            if (!locMap.has(key)) {
+              locMap.set(key, {
+                locationId: Number(a.location_id) || null,
+                addressParts: [a.address, a.city, a.district, a.pincode].filter(Boolean),
+                lat: a.latitude || null,
+                lng: a.longitude || null,
+                schedules: [],
+                bookingPhone: (a.booking_phone || '').trim() || null,
+                bookingWhatsapp: (a.booking_whatsapp || '').trim() || null,
+                bookingCondition: (a.booking_condition || '').trim() || null,
+                bookingFormUrl: (a.booking_form_url || '').trim() || null,
+              });
+            } else {
+              const l = locMap.get(key);
+              l.bookingPhone = l.bookingPhone || (a.booking_phone || '').trim() || null;
+              l.bookingWhatsapp = l.bookingWhatsapp || (a.booking_whatsapp || '').trim() || null;
+              l.bookingCondition = l.bookingCondition || (a.booking_condition || '').trim() || null;
+              l.bookingFormUrl = l.bookingFormUrl || (a.booking_form_url || '').trim() || null;
+            }
+            const loc = locMap.get(key);
+            const slots = a.is_24_7 === 1 ? [] : parseSlots(a.time_slots);
+            // Keep raw day keys so slots can be grouped day-wise at render time
+            let rawDays: string[] = [];
+            if (a.is_24_7 !== 1) {
+              let parsed: any = a.weekdays;
+              if (typeof a.weekdays === 'string') {
+                try {
+                  parsed = JSON.parse(a.weekdays);
+                } catch {
+                  // Plain CSV like "Mon" or "Mon,Tue" is not valid JSON
+                  parsed = String(a.weekdays || '').split(',');
+                }
+              }
+              rawDays = (Array.isArray(parsed) ? parsed : String(a.weekdays || '').split(','))
+                .map((d: any) => String(d).trim().slice(0, 3).toLowerCase())
+                .filter((d: string) => WEEKDAY_ORDER.some(w => w.toLowerCase() === d));
+            }
+            loc.schedules.push({
+              days: rawDays,
+              slots12: slots.map((s: string) => formatSlot12(s)),
+              is24x7: a.is_24_7 === 1,
+            });
+          }
+          const locations = Array.from(locMap.values()).map(loc => ({
+            ...loc,
+            address: loc.addressParts.join(', ') || null,
+          }));
+
+          // Accreditations & certifications (business types only, if filled)
+          const accreditations = isIndividual
+            ? []
+            : [
+                ...splitList(profile.national_accreditation),
+                ...splitList(profile.global_accreditation),
+                ...splitList(profile.iso_standards),
+              ];
+
+          const facilities = (Array.isArray(data.facilities_detailed) ? data.facilities_detailed : [])
+            .map((f: any) => f.name)
+            .filter(Boolean);
+
+          const diagnosticServices = (Array.isArray(data.diagnostic_services_detailed) ? data.diagnostic_services_detailed : [])
+            .map((s: any) => ({ name: s.name, type: s.type_name }))
+            .filter((s: any) => s.name);
+
+          const specialties = Array.isArray(data.specialities_detailed)
+            ? data.specialities_detailed.map((s: any) => s.name).filter(Boolean)
+            : [];
+
+          const expYears = isIndividual && profile.experience_years
+            ? String(profile.experience_years).replace(/[^0-9]/g, '')
+            : '';
+
+          setCaregiver({
+            id: data.id.toString(),
+            name:
+              data.business_name ||
+              [profile.salutation_name, profile.first_name, profile.last_name].filter(Boolean).join(' ') ||
+              'Healthcare Provider',
+            type: typeName,
+            isIndividual,
+            usp,
+            banner: isIndividual ? null : (profile.banner_photo || profile.logo || null),
+            photo: isIndividual ? (profile.profile_photo || null) : null,
+            profession: isIndividual ? (profile.profession || null) : null,
+            experienceYears: expYears,
+            specialities: specialties,
+            accreditations,
+            facilities: isIndividual ? [] : facilities,
+            diagnosticServices: isIndividual ? [] : diagnosticServices,
+            doctors: isIndividual ? [] : (Array.isArray(data.associated_doctors_detailed) ? data.associated_doctors_detailed : []),
+            vehicles: isIndividual ? [] : (Array.isArray(data.vehicles) ? data.vehicles : []),
+            locations,
+            isVerified: data.is_verified === 1,
+            // Contact details are never displayed for individual caregivers.
+            phone: isIndividual ? null : data.mobile,
+            whatsapp: isIndividual ? null : (profile.whatsapp || data.mobile),
+          });
+
+          // Analytics: record a page view once per profile load (per browser session per caregiver)
+          try {
+            const pvKey = `md_pv_${id}`;
+            if (sessionStorage.getItem(pvKey) !== '1') {
+              sessionStorage.setItem(pvKey, '1');
+              logContactEvent('page_view');
+            }
+          } catch { /* storage unavailable */ }
+        }
+      })
+      .catch(err => console.error(err))
+      .finally(() => setLoading(false));
+
+    fetchRatings();
+
+    // Prefill booking form instantly from cached identity (any account type),
+    // then refine with the canonical beneficiary record when available.
+    const cachedName = localStorage.getItem('user_name');
+    const cachedMobile = localStorage.getItem('user_mobile') || localStorage.getItem('last_booking_mobile');
+    if (cachedName) setBookingName(cachedName);
+    if (cachedMobile) setBookingMobile(cachedMobile);
+
+    if (isBeneficiary && beneficiaryId) {
+      fetch(`/api/beneficiaries/${beneficiaryId}`)
+        .then(r => r.json())
+        .then(j => {
+          if (j.status === 'success' && j.data) {
+            const fullName = `${j.data.first_name || ''} ${j.data.last_name || ''}`.trim();
+            if (fullName) setBookingName(fullName);
+            if (j.data.mobile) setBookingMobile(j.data.mobile);
           }
         })
-        .catch(err => console.error(err))
-        .finally(() => setLoading(false));
+        .catch(() => { });
     }
-  }, [id]);
+  }, [id, reloadTick]);
 
-  const caregiverId = localStorage.getItem('caregiver_id');
-  const isOwner = caregiverId === id;
+  const handleRatingSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isBeneficiary || !beneficiaryId) {
+      setToast({ message: t('Please sign in as a Beneficiary to rate this provider.'), type: 'info' });
+      return;
+    }
+    if (selectedStar < 1 || selectedStar > 5) {
+      setToast({ message: t('Tap 1 to 5 stars to submit your rating.'), type: 'error' });
+      return;
+    }
+
+    setRatingSubmitting(true);
+    try {
+      const res = await fetch(`/api/caregivers/${id}/ratings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          beneficiary_id: Number(beneficiaryId),
+          rating: selectedStar,
+          review: reviewText.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (json.status === 'success') {
+        if (json.data?.pending_approval) {
+          setUserRatingPending(true);
+          setToast({ message: t('Thank you! Your rating was saved and is pending admin approval.'), type: 'success' });
+        } else {
+          setToast({ message: t('Thank you! Your rating has been saved.'), type: 'success' });
+        }
+        await fetchRatings();
+      } else {
+        if (json.eligible === false) setCanRate(false);
+        setToast({ message: json.message || t('Could not save rating.'), type: 'error' });
+      }
+    } catch {
+      setToast({ message: t('Network error while saving rating.'), type: 'error' });
+    } finally {
+      setRatingSubmitting(false);
+    }
+  };
+
+  const handleBookingSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!bookingDate || !bookingSlot) return;
+    setBookingSubmitting(true);
+    try {
+      const bookingLoc = caregiver?.locations?.[bookingLocIdx];
+      const res = await fetch('/api/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          caregiver_id: Number(id),
+          beneficiary_id: beneficiaryId ? Number(beneficiaryId) : null,
+          beneficiary_name: bookingName.trim(),
+          beneficiary_mobile: bookingMobile.trim(),
+          booking_day: dateLabel(bookingDate),
+          booking_date: bookingDate,
+          time_slot: bookingSlot,
+          notes: bookingNotes.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (json.status === 'success') {
+        const bookedDigits = bookingMobile.replace(/\D/g, '');
+        if (bookedDigits) localStorage.setItem('last_booking_mobile', bookedDigits.slice(-10));
+        // Hand the booking over to the provider on WhatsApp
+        const digits = String(bookingLoc?.bookingWhatsapp || '').replace(/\D/g, '');
+        const waNumber = digits.length === 10 ? `91${digits}` : digits;
+        if (waNumber) {
+          const locAddress = bookingLoc?.addressParts?.filter(Boolean).join(', ') || '';
+          const message = [
+            `Hello, I would like to book an appointment.`,
+            `Provider: ${caregiver?.name || ''}`,
+            locAddress ? `Location: ${locAddress}` : '',
+            `Date: ${dateLabel(bookingDate)} (${bookingDate})`,
+            `Time: ${bookingSlot}`,
+            `Name: ${bookingName.trim()}`,
+            `Mobile: ${bookingMobile.trim()}`,
+            bookingNotes.trim() ? `Notes: ${bookingNotes.trim()}` : '',
+          ].filter(Boolean).join('\n');
+          window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`, '_blank');
+          logContactEvent('whatsapp_booking', bookingLoc, digits, json.data?.id || json.id);
+        }
+        setConfirmedBooking(json.data || {
+          booking_day: dateLabel(bookingDate),
+          booking_date: bookingDate,
+          time_slot: bookingSlot,
+        });
+        setToast({ message: `${t('Booked')} ${dateLabel(bookingDate)} (${bookingSlot}) ${t('successfully.')}`, type: 'success' });
+        setBookingModal({ open: false });
+        setBookingNotes('');
+      } else {
+        setToast({ message: json.message || t('Booking failed.'), type: 'error' });
+      }
+    } catch {
+      setToast({ message: t('Network error while booking slot.'), type: 'error' });
+    } finally {
+      setBookingSubmitting(false);
+    }
+  };
+
+  // WhatsApp booking is only offered when the provider enabled a booking WhatsApp number
+  const whatsappBookingEnabled = Boolean(caregiver?.locations?.some((l: any) => l.bookingWhatsapp));
+  const openBooking = (locIdx: number) => {
+    logContactEvent('booking_click', caregiver?.locations?.[locIdx]);
+    setBookingLocIdx(locIdx);
+    setBookingDate('');
+    setBookingSlot('');
+    setBookingTime('');
+    setBookingModal({ open: true });
+  };
+
+  // Fire-and-forget analytics: every WhatsApp send / call dial is recorded for admin analytics
+  const logContactEvent = (
+    eventType: 'whatsapp_booking' | 'whatsapp_chat' | 'phone_call' | 'page_view' | 'map_click' | 'booking_click',
+    loc?: any,
+    phone?: string | null,
+    bookingId?: number
+  ) => {
+    if (!id) return;
+    fetch(`/api/caregivers/${id}/contact-event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event_type: eventType,
+        location_id: loc?.locationId || null,
+        beneficiary_id: beneficiaryId ? Number(beneficiaryId) : null,
+        phone_number: phone || null,
+        booking_id: bookingId || null,
+      }),
+    }).catch(() => { });
+  };
+
+  // Great-circle distance between two coordinates, in km (haversine)
+  const distanceKm = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+    const R = 6371;
+    const rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad;
+    const dLng = (b.lng - a.lng) * rad;
+    const s = Math.sin(dLat / 2) ** 2
+      + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+  };
+
+  // Sticky app-style top bar: pins cleanly below the AppLayout header.
+  const topBar = (title?: string, withActions = false) => (
+    <div className="sticky top-[78px] lg:top-[82px] z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/70">
+      <div className="flex items-center gap-2 px-2 h-14">
+        <button
+          type="button"
+          onClick={() => navigate(-1)}
+          aria-label="Go back"
+          className="w-11 h-11 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-95 transition-all shrink-0"
+        >
+          <ArrowLeft className="w-5 h-5 text-slate-900" />
+        </button>
+        <h1 className="flex-1 min-w-0 truncate font-heading text-sm font-bold text-slate-900">
+          {title || t('Provider Details')}
+        </h1>
+        {withActions && (
+          <div className="flex items-center gap-1 shrink-0">
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => navigate('/caregiver/profile')}
+                aria-label="Edit Professional Profile"
+                className="w-11 h-11 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-95 transition-all"
+              >
+                <PencilIcon />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label="Share Profile"
+              className="w-11 h-11 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-95 transition-all"
+            >
+              <Share2 className="w-4 h-4 text-slate-900" />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
   if (loading) {
     return (
-      <div className="bg-white min-h-screen">
-        <div className="h-40 bg-slate-200 animate-pulse relative" />
-        <div className="px-6 relative -top-12">
-          <div className="w-24 h-24 bg-slate-300 rounded-[2rem] border-[6px] border-white shadow-sm mb-4 animate-pulse" />
-          <div className="h-6 bg-slate-200 rounded w-2/3 mb-2 animate-pulse" />
-          <div className="h-4 bg-slate-200 rounded w-1/3 mb-6 animate-pulse" />
-          <div className="flex gap-4">
-            <div className="h-12 flex-1 bg-slate-100 rounded-2xl animate-pulse" />
-            <div className="h-12 flex-1 bg-slate-100 rounded-2xl animate-pulse" />
-          </div>
+      <div className="bg-slate-50 min-h-screen">
+        {topBar()}
+        <div className="p-4 md:p-6 lg:p-8 space-y-4">
+          <div className="h-40 bg-slate-200 rounded-2xl animate-pulse" />
+          <div className="h-24 bg-white rounded-2xl border border-slate-200/70 animate-pulse" />
+          <div className="h-56 bg-white rounded-2xl border border-slate-200/70 animate-pulse" />
         </div>
       </div>
     );
@@ -97,220 +651,869 @@ export default function ProfileScreen() {
 
   if (!caregiver) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] p-4 text-center">
-        <h2 className="text-xl font-bold mb-2 text-slate-900">Profile Not Found</h2>
-        <p className="text-slate-500 mb-6 font-medium">The requested provider details could not be retrieved from the central nexus.</p>
-        <Button onClick={() => navigate('/')}>Return to Homepage</Button>
+      <div className="bg-slate-50 min-h-screen">
+        {topBar()}
+        <div className="flex flex-col items-center justify-center min-h-[60vh] p-6 text-center">
+          <h2 className="font-heading text-xl font-bold mb-2 text-slate-900">{t('Provider Not Found')}</h2>
+          <p className="text-xs text-slate-500 mb-6">{t('The requested provider profile could not be loaded.')}</p>
+          <Button onClick={() => navigate('/home')}>{t('Return to Home')}</Button>
+        </div>
       </div>
     );
   }
 
-  const defaultCoords: [number, number] = [20.2961, 85.8245]; // Bhubaneswar center
+  const routeUrl = (loc: any) => {
+    if (loc.lat && loc.lng) {
+      return `https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}`;
+    }
+    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent((loc.address || caregiver.name) + ' Odisha')}`;
+  };
+
+  const sectionHeader = (icon: React.ReactNode, label: string) => (
+    <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+      {icon}
+      <h2 className="font-heading text-sm font-bold text-slate-900">{label}</h2>
+    </div>
+  );
+
+  const chipRow = (items: string[], highlight = false) => (
+    <div className="flex flex-wrap gap-1.5">
+      {items.map((item) => (
+        <Badge
+          key={item}
+          variant="neutral"
+          className={cn(
+            "text-2xs font-bold",
+            highlight
+              ? "bg-primary/[0.06] border-primary/20 text-primary"
+              : "bg-slate-50 border-slate-200 text-slate-600"
+          )}
+        >
+          {item}
+        </Badge>
+      ))}
+    </div>
+  );
 
   return (
-    <div className="flex flex-col bg-white min-h-screen pb-32">
-      {/* Top Banner & Header */}
-      <div className="relative">
-        <div className="h-40 bg-gradient-to-br from-primary/20 via-primary/5 to-white relative overflow-hidden">
-          <div className="absolute top-1/2 left-1/4 w-64 h-64 bg-primary/10 rounded-full blur-3xl -translate-y-1/2" />
-        </div>
-        
-        <div className="absolute top-4 left-4 flex gap-2">
-          <button 
-            onClick={() => navigate(-1)}
-            className="p-3 bg-white/90 backdrop-blur rounded-xl shadow-sm active:scale-95 border border-white/20"
-          >
-            <ArrowLeft className="w-5 h-5 text-slate-900" />
-          </button>
-        </div>
+    <div className="flex flex-col bg-slate-50 min-h-screen pb-6">
+      {/* Sticky app-style header: back always visible */}
+      {topBar(caregiver.name, true)}
 
-        <div className="absolute top-4 right-4 flex gap-2">
-           {isOwner && (
-             <Tooltip content="Edit Professional Profile" side="bottom">
-               <button 
-                 onClick={() => navigate('/caregiver/profile')}
-                 aria-label="Edit Professional Profile"
-                 className="p-3 bg-white/90 backdrop-blur rounded-xl shadow-sm active:scale-95 border border-white/20"
-               >
-                 <Pencil className="w-5 h-5 text-primary" />
-               </button>
-             </Tooltip>
-           )}
-           <Tooltip content="Share Profile" side="bottom">
-             <button 
-              onClick={handleShare}
-              aria-label="Share Profile"
-              className="p-3 bg-white/90 backdrop-blur rounded-xl shadow-sm active:scale-95 border border-white/20"
-             >
-              <Share2 className="w-5 h-5 text-slate-900" />
-            </button>
-          </Tooltip>
+      {/* Business Showcase Banner (business types) */}
+      {caregiver.banner && !bannerError && (
+        <div className="relative h-44 sm:h-56 lg:h-72 lg:mx-8 lg:mt-6 lg:rounded-3xl overflow-hidden bg-slate-200 shadow-xs">
+          <img
+            src={caregiver.banner}
+            alt={caregiver.name}
+            className="w-full h-full object-cover cursor-zoom-in"
+            onClick={() => setPhotoViewer(caregiver.banner)}
+            onError={() => setBannerError(true)}
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-900/40 to-transparent" />
         </div>
+      )}
 
-        <div className="px-6 -mt-16 relative z-10">
-          <div className="w-28 h-28 bg-white rounded-[32px] shadow-2xl flex items-center justify-center text-5xl border-4 border-white mb-4 overflow-hidden">
-            {caregiver.profile_photo ? (
-               <img src={caregiver.profile_photo} alt={caregiver.name} className="w-full h-full object-cover" />
-            ) : (
-                <span className="grayscale-0">
-                {caregiver.category === 'doctor' ? '👨‍⚕️' : 
-                 caregiver.category === 'hospital' ? '🏢' : 
-                 caregiver.category === 'diagnostic' ? '🔬' : 
-                 caregiver.category === 'pharmacy' ? '💊' : 
-                 caregiver.category === 'ambulance' ? '🚑' : '🕯️'}
+      <div className="p-4 md:p-6 lg:p-8 space-y-4 lg:grid lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-8 lg:items-start lg:space-y-0">
+        {/* Regional USP / Highlight — shown directly, no label */}
+        {caregiver.usp && (
+          <div className="font-heading text-lg font-bold text-slate-900 leading-snug markdown-body lg:col-span-2">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{caregiver.usp}</ReactMarkdown>
+          </div>
+        )}
+
+        {/* Summary rail (desktop): identity + quick CTAs, pinned below header & topBar while details scroll. */}
+        <div className="space-y-4 lg:sticky lg:top-[150px] lg:self-start">
+        {/* Identity */}
+        <section className="bg-white rounded-3xl border border-slate-200/70 shadow-xs p-5">
+          <div className="flex items-start gap-4">
+            {caregiver.isIndividual && (
+              <div className="w-16 h-16 lg:w-20 lg:h-20 bg-slate-100 rounded-2xl border-2 border-white shadow-md flex items-center justify-center overflow-hidden shrink-0">
+                {caregiver.photo && !avatarError ? (
+                  <img
+                    src={caregiver.photo}
+                    alt={caregiver.name}
+                    className="w-full h-full object-cover cursor-zoom-in"
+                    onClick={() => setPhotoViewer(caregiver.photo)}
+                    onError={() => setAvatarError(true)}
+                  />
+                ) : (
+                  <span className="font-heading text-lg font-bold text-primary">
+                    {caregiver.name.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="flex-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                {caregiver.isVerified && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 text-success text-2xs font-bold">
+                    <CheckCircle2 className="w-3 h-3" /> {t('Verified')}
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200/70 text-amber-800 text-2xs font-bold">
+                  <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                  {totalRatings > 0 ? `${avgRating.toFixed(1)} (${totalRatings})` : t('New')}
                 </span>
+              </div>
+              {/* Business / provider name */}
+              <h1 className="font-heading text-xl lg:text-2xl font-bold text-slate-900 leading-snug">{caregiver.name}</h1>
+              <p className="text-xs font-semibold text-slate-500 mt-0.5">
+                {caregiver.isIndividual
+                  ? [caregiver.profession, caregiver.experienceYears ? `${caregiver.experienceYears}+ ${t('yrs exp')}` : null].filter(Boolean).join(' • ') || caregiver.type
+                  : caregiver.type}
+              </p>
+            </div>
+          </div>
+
+          {/* Accreditation & Certifications */}
+          {caregiver.accreditations.length > 0 && (
+            <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
+              {chipRow(caregiver.accreditations, true)}
+            </div>
+          )}
+        </section>
+
+        {/* Desktop quick CTAs inside the sticky summary rail (matches mobile quick-action bar). */}
+        {(whatsappBookingEnabled || !caregiver.isIndividual) && (
+          <div className="hidden lg:flex flex-col gap-2.5">
+            {!caregiver.isIndividual && (
+              <div className="grid grid-cols-2 gap-2.5">
+                <a
+                  href={`tel:${caregiver.phone}`}
+                  onClick={() => logContactEvent('phone_call', undefined, caregiver.phone)}
+                  className="flex items-center justify-center gap-1.5 bg-success text-white h-11 rounded-2xl font-bold text-xs shadow-sm shadow-success/20 active:scale-95 transition-all"
+                >
+                  <Phone className="w-3.5 h-3.5" /> {t('Call')}
+                </a>
+                <WhatsAppButton
+                  phone={caregiver.whatsapp || caregiver.phone || ''}
+                  className="h-11 px-4 text-xs rounded-2xl"
+                  onClick={() => logContactEvent('whatsapp_chat', undefined, caregiver.whatsapp || caregiver.phone)}
+                />
+              </div>
+            )}
+            {whatsappBookingEnabled && (
+              <button
+                type="button"
+                onClick={() => openBooking(caregiver.locations.length > 1 ? -1 : 0)}
+                className="flex items-center justify-center gap-2 w-full h-11 bg-primary text-white rounded-2xl font-bold text-xs shadow-sm shadow-primary/20 active:scale-95 transition-all"
+              >
+                <CalendarCheck className="w-4 h-4" /> {t('Book via WhatsApp')}
+              </button>
             )}
           </div>
-          
-          <div className="flex items-center gap-1.5 mb-2 text-primary">
-            {caregiver.isVerified && (
-              <CheckCircle2 className="w-4 h-4 fill-primary/10" />
-            )}
-            <span className="text-[10px] font-black uppercase tracking-[0.2em]">{caregiver.isVerified ? 'Verified Profile' : 'Pending Verification'}</span>
+        )}
+        </div>
+
+        {/* Scrolling detail column (desktop) */}
+        <div className="space-y-4 lg:space-y-5 min-w-0">
+        {/* Specialities */}
+        {caregiver.specialities.length > 0 && (
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+            {sectionHeader(<Stethoscope className="w-4 h-4 text-primary" />, t('Specialities'))}
+            {chipRow(caregiver.specialities)}
+          </section>
+        )}
+
+        {/* Diagnostic Services */}
+        {caregiver.diagnosticServices.length > 0 && (
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+            {sectionHeader(<Zap className="w-4 h-4 text-primary" />, t('Diagnostic Services'))}
+            <div className="flex flex-wrap gap-1.5">
+              {caregiver.diagnosticServices.map((s: any, i: number) => (
+                <Badge key={`${s.name}-${i}`} variant="neutral" className="bg-slate-50 border-slate-200 text-slate-600 text-2xs font-bold">
+                  {s.name}{s.type ? ` · ${s.type}` : ''}
+                </Badge>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Hospital Facilities */}
+        {caregiver.facilities.length > 0 && (
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+            {sectionHeader(<Building2 className="w-4 h-4 text-primary" />, t('Facilities'))}
+            {chipRow(caregiver.facilities)}
+          </section>
+        )}
+
+        {/* Associated Doctors */}
+        {caregiver.doctors.length > 0 && (
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+            {sectionHeader(<Stethoscope className="w-4 h-4 text-primary" />, t('Our Doctors'))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {caregiver.doctors.map((doc: any) => {
+                const docName = [doc.salutation_name, doc.first_name, doc.last_name].filter(Boolean).join(' ');
+                return (
+                  <button
+                    key={doc.doctor_id || doc.id}
+                    type="button"
+                    onClick={() => doc.doctor_id && navigate(`/profile/${doc.doctor_id}`)}
+                    className="flex items-center gap-3 p-3 rounded-xl border border-slate-200/70 bg-slate-50 hover:border-primary/40 text-left transition-all"
+                  >
+                    <div className="w-11 h-11 rounded-full overflow-hidden bg-slate-100 flex-shrink-0">
+                      {doc.profile_photo ? (
+                        <img src={doc.profile_photo} alt={docName} className="w-full h-full object-cover" />
+                      ) : (
+                        <span className="w-full h-full flex items-center justify-center font-bold text-primary text-xs">
+                          {docName.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 truncate">{docName}</p>
+                      <p className="text-2xs font-semibold text-slate-500 truncate">
+                        {doc.specializations || doc.profession || 'Doctor'}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Ambulances / Mortuary Vans */}
+        {caregiver.vehicles.length > 0 && (
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+            {sectionHeader(<Navigation className="w-4 h-4 text-primary" />, t('Our Vehicles'))}
+            <div className="space-y-2.5">
+              {caregiver.vehicles.map((v: any, i: number) => (
+                <div key={v.id || i} className="flex items-center gap-3 p-3 rounded-xl border border-slate-200/70 bg-slate-50">
+                  <div className="w-20 h-16 rounded-xl overflow-hidden bg-slate-100 flex-shrink-0">
+                    {v.vehicle_image ? (
+                      <img src={v.vehicle_image} alt={v.vehicle_number || 'Vehicle'} className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="w-full h-full flex items-center justify-center text-slate-300">
+                        <Navigation className="w-5 h-5" />
+                      </span>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-slate-900 truncate">
+                      {v.vehicle_number || t('Vehicle')}
+                    </p>
+                    <p className="text-2xs font-semibold text-slate-500 truncate">
+                      {[v.type, v.model].filter(Boolean).join(' · ') || '—'}
+                      {v.city ? ` · ${v.city}` : ''}
+                    </p>
+                    {v.contact_number && (
+                      <a href={`tel:${v.contact_number}`} className="inline-flex items-center min-h-[44px] py-1 text-2xs font-bold text-primary hover:underline">
+                        {t('Booking Contact')}: {v.contact_number}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Booking: locations, hours, contacts, conditions */}
+        <section className="bg-white rounded-3xl border border-slate-200/70 shadow-xs p-4 sm:p-5 space-y-4">
+          {sectionHeader(<CalendarCheck className="w-4 h-4 text-primary" />, t('Booking'))}
+          {caregiver.locations.length > 0 ? (
+            caregiver.locations.map((loc: any, li: number) => {
+              const is24x7Loc = loc.schedules.some((s: any) => s.is24x7);
+              const dayGroups = buildDayGroups(loc.schedules);
+              const km = (loc.lat && loc.lng && userCoords)
+                ? distanceKm(userCoords, { lat: Number(loc.lat), lng: Number(loc.lng) })
+                : null;
+              return (
+              <div key={li} className="bg-slate-50/80 border border-slate-200/70 rounded-2xl p-3.5 sm:p-4 space-y-3">
+                {/* Address Block (Full Width on Mobile so text doesn't squish) */}
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <MapPin className="w-4 h-4" />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    {loc.address && (
+                      <p className="text-xs sm:text-sm font-semibold text-slate-800 leading-relaxed">
+                        {loc.address}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      {km !== null ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-full">
+                          <Navigation className="w-3 h-3 shrink-0" />
+                          {km.toFixed(1)} {t('km away')}
+                        </span>
+                      ) : <span />}
+                      <a
+                        href={routeUrl(loc)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => logContactEvent('map_click', loc)}
+                        className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 bg-white border border-primary/25 text-primary rounded-xl font-bold text-xs shadow-2xs hover:bg-primary/5 active:scale-95 transition-all"
+                      >
+                        <Navigation className="w-3.5 h-3.5" /> {t('Route Map')}
+                      </a>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Opening hours: clean stacked day + pill slots on mobile, inline on sm+ */}
+                <div className="rounded-xl border border-slate-200/70 bg-white divide-y divide-slate-100 overflow-hidden">
+                  {is24x7Loc ? (
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-3 text-xs">
+                      <span className="inline-flex items-center gap-2 font-bold text-slate-800">
+                        <Clock className="w-3.5 h-3.5 text-primary shrink-0" />
+                        {t('Every Day')}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-success/10 text-success font-bold text-[11px] uppercase tracking-wide">
+                        {t('Open 24/7')}
+                      </span>
+                    </div>
+                  ) : dayGroups.length > 0 ? (
+                    dayGroups.map((g, gi) => (
+                      <div key={gi} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 px-3.5 py-3 text-xs">
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Clock className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <span className="font-bold text-slate-800">{g.label}</span>
+                        </div>
+                        <div className="flex flex-wrap sm:justify-end gap-1.5 pl-5.5 sm:pl-0">
+                          {g.slots.length > 0 ? (
+                            g.slots.map((slot: string, si: number) => (
+                              <span
+                                key={si}
+                                className="inline-flex items-center px-2.5 py-1 rounded-lg bg-primary/8 text-primary text-[11px] font-semibold whitespace-nowrap"
+                              >
+                                {slot}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-slate-400 font-semibold">{t('Closed')}</span>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="px-3.5 py-3 text-xs text-slate-500">{t('Schedule not published yet')}</div>
+                  )}
+                </div>
+
+                {/* Booking contacts: phone + WhatsApp as tappable hyperlinks */}
+                {(loc.bookingPhone || loc.bookingWhatsapp) && (
+                  <div className="flex flex-wrap gap-2">
+                    {loc.bookingPhone && (
+                      <a
+                        href={`tel:+91${String(loc.bookingPhone).replace(/\D/g, '')}`}
+                        onClick={() => logContactEvent('phone_call', loc, loc.bookingPhone)}
+                        className="inline-flex items-center gap-1.5 h-11 px-3.5 bg-success/10 text-success rounded-xl text-xs font-bold active:scale-95 transition-all"
+                      >
+                        <Phone className="w-3.5 h-3.5" /> {loc.bookingPhone}
+                      </a>
+                    )}
+                    {loc.bookingWhatsapp && (
+                      <a
+                        href={`https://wa.me/91${String(loc.bookingWhatsapp).replace(/\D/g, '')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => logContactEvent('whatsapp_chat', loc, loc.bookingWhatsapp)}
+                        className="inline-flex items-center gap-1.5 h-11 px-3.5 bg-[#25D366]/10 text-[#128C7E] rounded-xl text-xs font-bold active:scale-95 transition-all"
+                      >
+                        <WhatsAppIcon className="w-3.5 h-3.5" /> {loc.bookingWhatsapp}
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {/* Booking condition (optional, per location) */}
+                {loc.bookingCondition && (
+                  <div className="bg-amber-50 border border-amber-200/70 rounded-lg p-2.5 text-2xs font-semibold text-amber-800 leading-relaxed">
+                    {loc.bookingCondition}
+                  </div>
+                )}
+
+                {/* Book via WhatsApp — only when the provider enabled WhatsApp booking */}
+                {loc.bookingWhatsapp && (
+                  <button
+                    type="button"
+                    onClick={() => openBooking(li)}
+                    className="flex items-center justify-center gap-2 w-full h-11 bg-primary text-white rounded-2xl font-bold text-xs shadow-sm shadow-primary/20 active:scale-95 transition-all"
+                  >
+                    <CalendarCheck className="w-4 h-4" /> {t('Book via WhatsApp')}
+                  </button>
+                )}
+              </div>
+              );
+            })
+          ) : (
+            <div className="bg-slate-50 border border-dashed border-slate-200 rounded-xl p-6 text-center">
+              <p className="text-xs font-semibold text-slate-500">{t('Schedule not published yet. Request a visit or call directly.')}</p>
+            </div>
+          )}
+        </section>
+
+        {/* Ratings & Reviews */}
+        <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+              <h2 className="font-heading text-sm font-bold text-slate-900">{t('Ratings & Reviews')}</h2>
+            </div>
+            <span className="text-xs font-bold text-slate-700">
+              {totalRatings > 0 ? `${avgRating.toFixed(1)} / 5 (${totalRatings})` : t('No ratings yet')}
+            </span>
           </div>
-          
-          <h1 className="text-3xl font-black text-slate-900 leading-tight mb-2 italic tracking-tighter uppercase">{caregiver.name}</h1>
-          <p className="text-slate-500 font-bold text-[11px] uppercase tracking-[0.15em] mb-4">{caregiver.type}</p>
-          
-          <div className="flex flex-wrap gap-2 mb-8">
-            {caregiver.specialties.slice(0, 4).map((spec: string) => (
-              <Badge key={spec} variant="neutral" className="border-slate-200 text-slate-600 font-black text-[9px] uppercase tracking-widest">{spec}</Badge>
-            ))}
-          </div>
+
+          {isBeneficiary && canRate && (
+            <form onSubmit={handleRatingSubmit} className="bg-slate-50 border border-slate-200/70 rounded-xl p-4 space-y-3">
+              <p className="text-xs font-bold text-slate-800">{t('Rate this caregiver')}</p>
+              {userRatingPending && (
+                <p className="text-2xs font-semibold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-2.5 py-1.5">
+                  {t('Your rating is pending admin approval.')}
+                </p>
+              )}
+              <div className="flex items-center gap-1">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => setSelectedStar(star)}
+                    aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                    className="w-11 h-11 rounded-xl flex items-center justify-center hover:bg-white active:scale-90 transition-all"
+                  >
+                    <Star
+                      className={cn(
+                        "w-6 h-6 transition-colors",
+                        star <= selectedStar ? "fill-amber-400 text-amber-500" : "text-slate-300"
+                      )}
+                    />
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={2}
+                value={reviewText}
+                onChange={(e) => setReviewText(e.target.value)}
+                placeholder={t('Share your experience (optional)...')}
+                className="w-full bg-white border border-slate-200 rounded-xl p-3 text-xs font-medium text-slate-800 resize-none focus:outline-none focus:border-primary"
+              />
+              <Button type="submit" loading={ratingSubmitting} className="h-11 px-5 text-xs font-bold rounded-xl">
+                {t('Save Rating')}
+              </Button>
+            </form>
+          )}
+
+          {isBeneficiary && isOwnProfileView && (
+            <p className="text-2xs font-semibold text-slate-500 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2.5">
+              {t('You cannot rate your own profile.')}
+            </p>
+          )}
+
+          {isBeneficiary && !canRate && !isOwnProfileView && (
+            <p className="text-2xs font-semibold text-slate-500 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2.5">
+              {t('Only users who have called or booked this caregiver can give a rating.')}
+            </p>
+          )}
+
+          {reviews.length > 0 && (
+            <div className="space-y-2.5">
+              {reviews.slice(0, 5).map((rev) => (
+                <div key={rev.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200/60 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800">
+                      {rev.beneficiary_name?.trim() || t('Patient')}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 text-amber-600 text-xs font-bold">
+                      <Star className="w-3 h-3 fill-amber-400 text-amber-500" /> {rev.rating}
+                    </span>
+                  </div>
+                  {rev.review && <p className="text-xs text-slate-600 leading-relaxed">{rev.review}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
         </div>
       </div>
 
-      {/* Info Sections */}
-      <div className="px-6 space-y-10">
-        <section>
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-slate-400" />
-              <h3 className="font-black text-xs uppercase tracking-widest text-slate-500">Service Location Network</h3>
-            </div>
-          </div>
-          <div className="space-y-4">
-            {caregiver.availability && caregiver.availability.length > 0 ? (
-              caregiver.availability.map((node: any, idx: number) => (
-                <div key={idx} className="bg-slate-50 border border-slate-100 rounded-[28px] p-6 relative overflow-hidden group">
-                  <div className="flex justify-between items-start mb-4">
-                    <div>
-                      <h4 className="text-[11px] font-black text-slate-900 uppercase tracking-widest mb-1 italic">
-                        Location {idx + 1}: {node.city || 'Regional Center'}
-                      </h4>
-                      <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.15em]">{node.address}</p>
-                    </div>
-                    {node.is_24_7 === 1 && (
-                      <Badge variant="success" className="text-[8px] font-black uppercase tracking-widest">24/7 Coverage</Badge>
-                    )}
+      {/* Booking Modal Sheet — WhatsApp booking form */}
+      {bookingModal.open && caregiver && (() => {
+        const bookingLoc = caregiver.locations[bookingLocIdx] || caregiver.locations[0];
+        const dates = upcomingDates(7);
+        const selected = bookingDate ? slotsForDate(bookingLoc, bookingDate) : null;
+        const todayYmd = ymd(new Date());
+        const now = new Date();
+        const minTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const closedAll = selected ? (!selected.is24x7 && selected.slots.length === 0) : false;
+        const dayNames = dates.map(d => {
+          const jsDay = new Date(d + 'T00:00:00').getDay();
+          return WEEKDAY_ORDER[jsDay === 0 ? 6 : jsDay - 1].toLowerCase();
+        });
+        // Multiple locations: ask the user which address to book at first
+        const needsPick = caregiver.locations.length > 1 && bookingLocIdx < 0;
+        if (needsPick) {
+          return (
+            <div
+              className="fixed inset-0 z-[100] bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => setBookingModal({ open: false })}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md max-h-[85vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-heading text-base font-bold text-slate-900">{t('Book Appointment')}</h3>
+                    <p className="text-xs text-primary font-semibold">{caregiver.name}</p>
                   </div>
-                  
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-1">
-                      <span className="text-[8px] font-black text-slate-300 uppercase tracking-widest block">Operational Days</span>
-                      <p className="text-[10px] font-bold text-slate-700">{Array.isArray(node.weekdays) ? node.weekdays.join(', ') : node.weekdays || 'N/A'}</p>
-                    </div>
-                    {node.time_slots && node.time_slots.length > 0 && !node.is_24_7 && (
-                      <div className="space-y-1">
-                        <span className="text-[8px] font-black text-slate-300 uppercase tracking-widest block">Shift Schedule</span>
-                        <p className="text-[10px] font-bold text-slate-700">
-                          {node.time_slots.map((ts: any) => `${ts.start} - ${ts.end}`).join(', ')}
+                  <button
+                    type="button"
+                    aria-label="Close modal"
+                    onClick={() => setBookingModal({ open: false })}
+                    className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <p className="text-xs font-bold text-slate-700">{t('Where do you want to book?')}</p>
+                {caregiver.locations.map((loc: any, i: number) => {
+                  const loc24x7 = loc.schedules?.some((s: any) => s.is24x7);
+                  const km = (loc.lat && loc.lng && userCoords)
+                    ? distanceKm(userCoords, { lat: Number(loc.lat), lng: Number(loc.lng) })
+                    : null;
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => {
+                        setBookingLocIdx(i);
+                        setBookingDate('');
+                        setBookingSlot('');
+                        setBookingTime('');
+                      }}
+                      className="w-full text-left p-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:border-primary/50 hover:bg-white transition-colors space-y-1"
+                    >
+                      <div className="flex items-start gap-2">
+                        <MapPin className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                        <p className="flex-1 text-xs font-semibold text-slate-800 leading-relaxed">
+                          {loc.address || `${t('Location')} ${i + 1}`}
                         </p>
+                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                       </div>
-                    )}
-                  </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                        {km !== null && (
+                          <span className="text-2xs font-bold text-primary">{t('You are')} {km.toFixed(1)} {t('km away')}</span>
+                        )}
+                        {loc24x7 && (
+                          <span className="px-2 py-0.5 rounded-full bg-success/10 text-success font-bold text-2xs uppercase tracking-wide">
+                            {t('Open 24/7')}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        }
+        return (
+        <div
+          className="fixed inset-0 z-[100] bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setBookingModal({ open: false })}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-heading text-base font-bold text-slate-900">{t('Book Appointment')}</h3>
+                <p className="text-xs text-primary font-semibold">{caregiver.name}</p>
+                {bookingLoc?.bookingCondition && (
+                  <p className="text-2xs font-semibold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-2 py-1 mt-1.5">
+                    {bookingLoc.bookingCondition}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setBookingModal({ open: false })}
+                className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-                  {node.special_attraction && (
-                    <div className="mt-4 pt-4 border-t border-slate-100 flex gap-2">
-                      <Zap className="w-3 h-3 text-amber-500 flex-shrink-0" />
-                      <div className="text-[10px] font-bold text-slate-500 leading-relaxed italic markdown-body">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                          {node.special_attraction}
-                        </ReactMarkdown>
-                      </div>
+            <form onSubmit={handleBookingSubmit} className="space-y-3">
+              <div>
+                <label className="block text-2xs font-bold text-slate-600 mb-1">{t('Your Name *')}</label>
+                <input
+                  type="text"
+                  required
+                  value={bookingName}
+                  onChange={(e) => setBookingName(e.target.value)}
+                  placeholder={t('Enter patient name')}
+                  className="w-full h-11 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-sm font-semibold text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-2xs font-bold text-slate-600 mb-1">{t('Mobile Number *')}</label>
+                <input
+                  type="tel"
+                  required
+                  value={bookingMobile}
+                  onChange={(e) => setBookingMobile(e.target.value)}
+                  placeholder={t('10-digit mobile number')}
+                  className="w-full h-11 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-sm font-semibold text-slate-800"
+                />
+              </div>
+
+              {/* Select date — upcoming days only */}
+              <div>
+                <label className="block text-2xs font-bold text-slate-600 mb-1.5">{t('Select Date *')}</label>
+                <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                  {dates.map((d, di) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => { setBookingDate(d); setBookingSlot(''); setBookingTime(''); }}
+                      className={cn(
+                        'shrink-0 px-3.5 h-10 rounded-xl border text-xs font-bold transition-all active:scale-95',
+                        bookingDate === d
+                          ? 'bg-primary text-white border-primary'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      )}
+                    >
+                      {t(dateLabel(d))}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Select time — slot chips for scheduled locations; free-form time
+                  picker only for 24/7 locations (today's past times are blocked) */}
+              {bookingDate && selected && (
+                <div>
+                  <label className="block text-2xs font-bold text-slate-600 mb-1.5">{t('Select Time *')}</label>
+                  {selected.is24x7 ? (
+                    <input
+                      type="time"
+                      required
+                      min={bookingDate === todayYmd ? minTime : undefined}
+                      value={bookingTime}
+                      onChange={(e) => {
+                        setBookingTime(e.target.value);
+                        if (e.target.value) setBookingSlot(to12h(e.target.value));
+                        else setBookingSlot('');
+                      }}
+                      className="w-full h-11 bg-slate-50 border border-slate-200 rounded-xl px-3.5 text-sm font-semibold text-slate-800"
+                    />
+                  ) : closedAll ? (
+                    <p className="text-2xs font-semibold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-3 py-2">
+                      {t('No slots left for this day. Please pick another date.')}
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selected.slots.map((sl) => (
+                        <button
+                          key={sl}
+                          type="button"
+                          onClick={() => setBookingSlot(sl)}
+                          className={cn(
+                            'px-3.5 h-10 rounded-xl border text-xs font-bold transition-all active:scale-95',
+                            bookingSlot === sl
+                              ? 'bg-primary text-white border-primary'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          )}
+                        >
+                          {sl}
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
-              ))
-            ) : (
-              <div className="bg-slate-50 border border-dashed border-slate-200 rounded-[24px] p-8 text-center">
-                <p className="text-slate-400 text-[10px] font-black uppercase tracking-widest">Configuration Status Pending</p>
+              )}
+
+              <div>
+                <label className="block text-2xs font-bold text-slate-600 mb-1">{t('Reason / Notes (Optional)')}</label>
+                <textarea
+                  rows={2}
+                  value={bookingNotes}
+                  onChange={(e) => setBookingNotes(e.target.value)}
+                  placeholder={t('Briefly describe your visit...')}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs font-semibold text-slate-800 resize-none"
+                />
               </div>
-            )}
-          </div>
-        </section>
 
-        <section>
-          <div className="flex items-center gap-2 mb-4">
-            <MapPin className="w-4 h-4 text-slate-400" />
-            <h3 className="font-black text-xs uppercase tracking-widest text-slate-500">Primary Location</h3>
+              {bookingLoc?.bookingWhatsapp ? (
+                <Button
+                  fullWidth
+                  type="submit"
+                  loading={bookingSubmitting}
+                  disabled={!bookingDate || !bookingSlot}
+                  className="h-11 text-xs font-bold rounded-xl bg-[#25D366]"
+                >
+                  <WhatsAppIcon className="w-4 h-4" /> {t('Send Booking on WhatsApp')}
+                </Button>
+              ) : (
+                <p className="text-2xs font-semibold text-slate-500 text-center">
+                  {t('Booking is not available for this location right now.')}
+                </p>
+              )}
+            </form>
           </div>
-          <div className="bg-white border border-slate-100 rounded-[24px] overflow-hidden p-1 shadow-sm">
-             <div className="h-48 w-full rounded-[20px] overflow-hidden grayscale hover:grayscale-0 transition-all">
-               <HealthMap 
-                center={caregiver.coords || defaultCoords} 
-                zoom={15} 
-                markers={caregiver.coords ? [{ position: caregiver.coords, label: caregiver.name }] : []} 
-               />
-             </div>
-             <div className="p-4">
-               <p className="text-slate-900 font-bold text-sm leading-relaxed mb-4 italic">
-                 {caregiver.address}
-               </p>
-               <a 
-                href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(caregiver.name + ' ' + caregiver.address)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-center gap-2 w-full py-4 bg-primary text-white rounded-xl font-black text-[10px] uppercase tracking-[0.2em] shadow-lg shadow-primary/20 hover:scale-[1.02] active:scale-95 transition-all uppercase"
-               >
-                  <Navigation className="w-4 h-4" /> Get Route Map
-               </a>
-             </div>
-          </div>
-        </section>
+        </div>
+        );
+      })()}
 
-        <section>
-          <div className="flex items-center gap-2 mb-4">
-            <ShieldCheck className="w-4 h-4 text-slate-400" />
-            <h3 className="font-black text-xs uppercase tracking-widest text-slate-500">MoDaaktar Verification</h3>
-          </div>
-          <div className="bg-slate-900 rounded-[24px] p-6 text-white relative overflow-hidden">
-             <div className="absolute top-0 right-0 p-4 opacity-10">
-               <ShieldCheck className="w-12 h-12" />
-             </div>
-             <ul className="space-y-4">
-               <li className="flex items-start gap-3">
-                 <CheckCircle2 className="w-4 h-4 text-primary flex-shrink-0 mt-0.5" />
-                 <p className="text-slate-400 text-[11px] font-medium leading-normal">Credential verification through regional medical council registers performed on {formatDate(new Date())}.</p>
-               </li>
-               <li className="flex items-start gap-3">
-                 <CheckCircle2 className="w-4 h-4 text-primary flex-shrink-0 mt-0.5" />
-                 <p className="text-slate-400 text-[11px] font-medium leading-normal">Direct connection protocol - no hidden processing fees or appointment taxation applies.</p>
-               </li>
-             </ul>
-          </div>
-        </section>
-      </div>
-
-      {/* Sticky Quick Actions */}
-      <div className="fixed bottom-0 left-0 right-0 flex justify-center px-4 pt-4 pb-8 z-[60]">
-        <div className="w-full max-w-md bg-white p-2 rounded-[32px] shadow-2xl border border-slate-100 grid grid-cols-2 gap-2">
-          <a 
-            href={`tel:${caregiver.phone}`}
-            className="flex items-center justify-center gap-2 bg-success text-white py-4 rounded-2xl font-black shadow-lg shadow-success/20 active:scale-95 transition-all text-[11px] uppercase tracking-widest"
+      {/* Fullscreen photo viewer (WhatsApp profile-pic style) */}
+      {photoViewer && (
+        <div
+          className="fixed inset-0 z-[120] bg-black/95 flex items-center justify-center"
+          onClick={() => setPhotoViewer(null)}
+        >
+          <img
+            src={photoViewer}
+            alt=""
+            className="max-w-full max-h-full object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={() => setPhotoViewer(null)}
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/10 text-white flex items-center justify-center"
           >
-            <Phone className="w-3 h-3 fill-white" /> Voice Call
-          </a>
-          <a 
-            href={`https://wa.me/${caregiver.whatsapp}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 border border-success text-success bg-success/5 py-4 rounded-2xl font-black active:scale-95 transition-all text-[11px] uppercase tracking-widest"
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+      )}
+
+      {/* Sticky Quick Actions — personal contact numbers are never shown for
+          individual caregivers, so they only get booking. Booking requires a
+          provider-enabled WhatsApp booking number. */}
+      {(whatsappBookingEnabled || !caregiver.isIndividual) && (() => {
+        const cols = (!caregiver.isIndividual ? 2 : 0) + (whatsappBookingEnabled ? 1 : 0);
+        return (
+      <div className="lg:hidden sticky bottom-[calc(76px+env(safe-area-inset-bottom))] z-40 mx-3 mb-2 flex justify-center px-3 py-2.5 bg-white/95 backdrop-blur-md border border-slate-200/80 rounded-2xl shadow-lg">
+        <div className={cn("w-full max-w-md gap-2 grid", cols === 1 ? "grid-cols-1" : cols === 2 ? "grid-cols-2" : "grid-cols-3")}>
+          {!caregiver.isIndividual && (
+            <a
+              href={`tel:${caregiver.phone}`}
+              onClick={() => logContactEvent('phone_call', undefined, caregiver.phone)}
+              className="flex items-center justify-center gap-1.5 bg-success text-white h-11 rounded-xl font-bold active:scale-95 transition-all text-xs"
+            >
+              <Phone className="w-3.5 h-3.5" /> {t('Call')}
+            </a>
+          )}
+          {!caregiver.isIndividual && (
+            <WhatsAppButton
+              phone={caregiver.whatsapp || caregiver.phone || ''}
+              className="h-11 px-4 text-xs"
+              onClick={() => logContactEvent('whatsapp_chat', undefined, caregiver.whatsapp || caregiver.phone)}
+            />
+          )}
+          {whatsappBookingEnabled && (
+          <button
+            type="button"
+            onClick={() => openBooking(caregiver.locations.length > 1 ? -1 : 0)}
+            className="flex items-center justify-center gap-1.5 bg-primary text-white h-11 rounded-xl font-bold active:scale-95 transition-all text-xs"
           >
-            <MessageCircle className="w-3 h-3 fill-success/20" /> WhatsApp
-          </a>
+            <CalendarCheck className="w-3.5 h-3.5" /> {t('Book')}
+          </button>
+          )}
         </div>
       </div>
+        );
+      })()}
+
+      {/* Booking Confirmation */}
+      {confirmedBooking && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Booking Confirmed!')}
+          className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl p-6 space-y-4">
+            <div className="flex flex-col items-center text-center gap-2">
+              <div className="w-16 h-16 rounded-full bg-success/10 flex items-center justify-center">
+                <CheckCircle2 className="w-9 h-9 text-success" />
+              </div>
+              <h3 className="font-heading text-lg font-bold text-slate-900">{t('Booking Confirmed!')}</h3>
+              <p className="text-xs font-semibold text-slate-500">
+                {t('Booking #')}{confirmedBooking.id || ''} · {t('Keep your phone nearby')}
+              </p>
+            </div>
+
+            <div className="bg-slate-50 rounded-2xl border border-slate-200/70 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-2xs font-bold text-slate-400 uppercase tracking-wide">{t('Provider')}</span>
+                <span className="text-sm font-bold text-slate-900 truncate">
+                  {confirmedBooking.caregiver_name || caregiver.name}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-2xs font-bold text-slate-400 uppercase tracking-wide">{t('When')}</span>
+                <span className="text-sm font-bold text-slate-900">
+                  {confirmedBooking.booking_day || dateLabel(bookingDate)} · {confirmedBooking.time_slot || bookingSlot}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-2xs font-bold text-slate-400 uppercase tracking-wide">{t('Patient')}</span>
+                <span className="text-sm font-bold text-slate-900">
+                  {confirmedBooking.beneficiary_name || bookingName.trim()} · {bookingMobile.trim()}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-2xs font-semibold text-slate-500 text-center leading-relaxed">
+              {t('You will get a call on this number. Find all your bookings anytime in')}
+              <span className="text-primary font-bold">{` ${t('My Bookings')}`}</span>.
+            </p>
+
+            {!caregiver.isIndividual && (
+              <div className="grid grid-cols-2 gap-2">
+                <a
+                  href={`tel:${confirmedBooking.caregiver_mobile || caregiver.phone}`}
+                  onClick={() => logContactEvent('phone_call', undefined, confirmedBooking.caregiver_mobile || caregiver.phone)}
+                  className="h-12 bg-success text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                >
+                  <Phone className="w-4 h-4" /> {t('Call Now')}
+                </a>
+                <WhatsAppButton
+                  phone={String(confirmedBooking.caregiver_whatsapp || confirmedBooking.caregiver_mobile || caregiver.phone || '')}
+                  message={`Hello, I booked an appointment (${confirmedBooking.booking_day || dateLabel(bookingDate)}, ${confirmedBooking.time_slot || bookingSlot}) through MoDaaktar. My name is ${bookingName.trim()}.`}
+                  className="h-12 text-xs"
+                  onClick={() => logContactEvent('whatsapp_chat', undefined, confirmedBooking.caregiver_whatsapp || confirmedBooking.caregiver_mobile || caregiver.phone)}
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => navigate('/my-bookings')}
+              className="w-full h-12 bg-primary text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+            >
+              <CalendarCheck className="w-3.5 h-3.5" /> {t('View My Bookings')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmedBooking(null)}
+              className="w-full h-10 text-xs font-bold text-slate-500 active:scale-95"
+            >
+              {t('Done')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ToastBanner toast={toast} onClose={() => setToast(null)} />
     </div>
+  );
+}
+
+function PencilIcon() {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-primary">
+      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+      <path d="m15 5 4 4" />
+    </svg>
   );
 }

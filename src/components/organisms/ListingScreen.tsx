@@ -1,183 +1,446 @@
-import { ArrowLeft, Filter, Search } from 'lucide-react';
-import { CATEGORIES } from '@/src/constants';
-import { CaregiverCard } from '@/src/components/molecules/CaregiverCard';
-import { useParams, useNavigate } from 'react-router-dom';
-import { motion } from 'motion/react';
-import React, { useState, useEffect } from 'react';
+import { ArrowLeft, Search, MapPin, ChevronDown, X } from 'lucide-react';
+import { CaregiverCard, mapCaregiverForCard } from '@/src/components/molecules/CaregiverCard';
+import { LocationPickerSheet, SelectedLocation } from '@/src/components/molecules/LocationPickerSheet';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Pagination, { ITEMS_PER_PAGE } from '@/src/components/molecules/Pagination';
+import { cn } from '@/src/lib/utils';
+import { useLang } from '@/src/i18n';
+import { useBackOnline } from '@/src/hooks/useOnlineStatus';
+import { TypewriterPlaceholder } from '@/src/components/atoms/TypewriterPlaceholder';
 
 export default function ListingScreen() {
+  const { t } = useLang();
   const { categoryId } = useParams();
   const navigate = useNavigate();
+  const routerLocation = useLocation();
   const [loading, setLoading] = useState(true);
   const [caregivers, setCaregivers] = useState<any[]>([]);
+  const [caregiverTypes, setCaregiverTypes] = useState<any[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [searchQuery, setSearchQuery] = useState('');
-  
-  const category = CATEGORIES.find(c => c.id === categoryId);
+  const [sortBy, setSortBy] = useState('relevant');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [locationName, setLocationName] = useState(localStorage.getItem('user_location_name') || 'All Odisha');
+  const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const sortByRef = useRef(sortBy);
+  sortByRef.current = sortBy;
+  const nearMeGeoTriedRef = useRef(false);
+
+  useEffect(() => () => {
+    fetchAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const q = params.get('q') || '';
-    const searchType = params.get('type') || '';
-    const locValue = params.get('location') || localStorage.getItem('user_location_value') || '';
-    const locType = params.get('loc_type') || localStorage.getItem('user_location_type') || 'pincode';
-
-    setLoading(true);
-    
-    let url = `/api/search/unified?q=${encodeURIComponent(q || '')}`;
-    
-    // Map text category IDs to numeric DB IDs
-    const categoryMap: Record<string, string> = {
-      'doctor': '1', // Individual Caregiver
-      'diagnostic': '10', // Diagnostic Center 
-      'hospital': '3', // Hospital
-      'pharmacy': '4', // Drug Store
-      'ambulance': '5', // Ambulance
-      'mortuary': '6', // Mortuary Van
-    };
-    
-    let activeCategory = searchType || categoryId || '';
-    if (activeCategory && isNaN(Number(activeCategory))) {
-      activeCategory = categoryMap[activeCategory.toLowerCase()] || activeCategory;
-    }
-    
-    if (activeCategory) url += `&category_id=${encodeURIComponent(activeCategory)}`;
-    if (locValue && locType) url += `&${locType}=${encodeURIComponent(locValue)}`;
-
-    fetch(url)
+    fetch('/api/caregiver-types')
       .then(res => res.json())
       .then(json => {
-        if (json.status === 'success' && Array.isArray(json.data)) {
-          const mapped = json.data.map((c: any) => ({
-            id: c.id.toString(),
-            name: c.display_name || 'Healthcare Professional',
-            phone: c.mobile,
-            whatsapp: c.mobile,
-            type: c.type_name || 'Provider',
-            category: c.caregiver_type_id?.toString(),
-            address: c.address || 'Bhubaneswar',
-            distance: locValue === c.pincode || locValue === c.city ? 'At your location' : 'Odisha Network',
-            availability: 'Available • Click to view',
-            isVerified: !!c.is_verified,
-            isOnline: c.last_seen && new Date(c.last_seen).getTime() > Date.now() - 5 * 60000,
-            display_image: c.display_image,
-            specialties: []
-          }));
+        if (json.status === 'success') setCaregiverTypes(json.data || []);
+      })
+      .catch(() => { });
+  }, []);
 
+  const fetchListings = (
+    overrideLoc?: { value: string; type: string; name: string; lng?: string }
+  ) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
+    const params = new URLSearchParams(routerLocation.search);
+    const q = params.get('q') || '';
+    const searchType = params.get('type') || '';
+    let locValue = overrideLoc
+      ? overrideLoc.value
+      : (params.get('location') ?? localStorage.getItem('user_location_value') ?? '');
+    let locType = overrideLoc
+      ? overrideLoc.type
+      : (params.get('loc_type') ?? localStorage.getItem('user_location_type') ?? '');
+    let locLng = overrideLoc?.lng ?? localStorage.getItem('user_location_lng') ?? '';
+
+    // "near me" in the query always means the user's CURRENT location —
+    // override any selected area with the saved GPS coordinates.
+    const wantsNearMe = /\bnear\s*me\b|\bnear\s*by\s*me\b|\baround\s*me\b|\bnearby\b/i.test(q);
+    if (wantsNearMe) {
+      const savedType = localStorage.getItem('user_location_type');
+      const savedVal = localStorage.getItem('user_location_value');
+      const savedLng = localStorage.getItem('user_location_lng');
+      if (savedType === 'lat' && savedVal && savedLng) {
+        locValue = savedVal; locType = 'lat'; locLng = savedLng;
+        setLocationName('Your Current Location');
+      } else if (!nearMeGeoTriedRef.current && 'geolocation' in navigator) {
+        // No coordinates yet — ask the browser once, save, then re-run
+        nearMeGeoTriedRef.current = true;
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            localStorage.setItem('user_location_value', String(pos.coords.latitude));
+            localStorage.setItem('user_location_type', 'lat');
+            localStorage.setItem('user_location_lng', String(pos.coords.longitude));
+            localStorage.setItem('user_location_name', 'Your Current Location');
+            fetchListings();
+          },
+          () => { /* denied/unavailable — fall through unfiltered */ },
+          { timeout: 8000, enableHighAccuracy: true }
+        );
+      }
+    }
+
+    if (overrideLoc) {
+      setLocationName(overrideLoc.name);
+    } else if (params.get('location')) {
+      setLocationName(params.get('location') || 'Selected Location');
+    } else {
+      setLocationName(localStorage.getItem('user_location_name') || 'All Odisha');
+    }
+
+    setSearchQuery(q);
+    setLoading(true);
+
+    let url = `/api/search/unified?q=${encodeURIComponent(q)}`;
+    const activeCategory = searchType || categoryId || '';
+    if (activeCategory) url += `&category_id=${encodeURIComponent(activeCategory)}`;
+    url += `&sort=${encodeURIComponent(sortByRef.current)}`;
+
+    // For GPS ('lat') filtering, only send both lat and lng together; never send one
+    // without the other. When either is missing, fetch unfiltered.
+    if (locType === 'lat') {
+      if (locValue && locLng) {
+        url += `&lat=${encodeURIComponent(locValue)}&lng=${encodeURIComponent(locLng)}`;
+      }
+    } else if (locValue && locType && locType !== 'all') {
+      url += `&${locType}=${encodeURIComponent(locValue)}`;
+    }
+
+    const isLocationFiltered = locType === 'lat'
+      ? Boolean(locValue && locLng)
+      : Boolean(locValue && locType && locType !== 'all');
+
+    const isAtUserLocation = (c: any) => {
+      if (!isLocationFiltered) return false;
+      if (locType === 'pincode') {
+        return locValue === String(c.location_pincode ?? '');
+      }
+      if (locType === 'city') {
+        return locValue.toLowerCase() === String(c.location_city ?? '').toLowerCase();
+      }
+      if (locType === 'district') {
+        return locValue.toLowerCase() === String(c.location_district ?? '').toLowerCase();
+      }
+      return false;
+    };
+
+    fetch(url, { signal: controller.signal })
+      .then(res => res.json())
+      .then(json => {
+        if (controller.signal.aborted) return;
+        if (json.status === 'success' && Array.isArray(json.data)) {
+          const mapped = json.data.map((c: any) =>
+            mapCaregiverForCard(
+              c,
+              isAtUserLocation(c) ? t('At your location') : t('Odisha Network'),
+              t
+            )
+          );
           setCaregivers(mapped);
+        } else {
+          setCaregivers([]);
         }
       })
-      .catch(err => console.error(err))
-      .finally(() => setLoading(false));
-  }, [categoryId, window.location.search]);
+      .catch(err => {
+        if (err?.name !== 'AbortError') console.error(err);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    fetchListings();
+    setCurrentPage(1);
+  }, [categoryId, routerLocation.search, sortBy]);
+
+  // Auto re-sync when internet comes back after being offline
+  useBackOnline(() => fetchListings());
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    if (searchQuery.trim()) {
-      const params = new URLSearchParams(window.location.search);
-      const locValue = params.get('location') || localStorage.getItem('user_location_value');
-      const locType = params.get('loc_type') || localStorage.getItem('user_location_type');
-      let url = `/listing?q=${encodeURIComponent(searchQuery)}`;
-      if (locValue && locType) url += `&location=${encodeURIComponent(locValue)}&loc_type=${locType}`;
-      navigate(url);
+    const params = new URLSearchParams(routerLocation.search);
+    if (searchQuery.trim()) params.set('q', searchQuery.trim());
+    else params.delete('q');
+    navigate(`${routerLocation.pathname}${params.toString() ? `?${params.toString()}` : ''}`);
+  };
+
+  const handleSelectLocation = (loc: SelectedLocation) => {
+    setIsLocationModalOpen(false);
+    const params = new URLSearchParams(routerLocation.search);
+    let override: { value: string; type: string; name: string; lng?: string };
+
+    if (loc.type === 'all' || !loc.value) {
+      localStorage.setItem('user_location_value', '');
+      localStorage.setItem('user_location_type', 'all');
+      localStorage.setItem('user_location_name', 'All Odisha');
+      localStorage.removeItem('user_location_lng');
+      params.delete('location');
+      params.delete('loc_type');
+      override = { value: '', type: 'all', name: 'All Odisha' };
+    } else {
+      localStorage.setItem('user_location_value', loc.value);
+      localStorage.setItem('user_location_type', loc.type);
+      localStorage.setItem('user_location_name', loc.name);
+      if (loc.lng) localStorage.setItem('user_location_lng', loc.lng);
+      else localStorage.removeItem('user_location_lng');
+
+      if (loc.type !== 'lat') {
+        params.set('location', loc.value);
+        params.set('loc_type', loc.type);
+      } else {
+        params.delete('location');
+        params.delete('loc_type');
+      }
+      override = { value: loc.value, type: loc.type, name: loc.name, lng: loc.lng };
+    }
+
+    // Always reset to page 1 when the location filter changes.
+    setCurrentPage(1);
+
+    // The URL effect is the single fetch trigger; only fetch directly when the
+    // navigation would be a no-op (URL unchanged), e.g. GPS or default location.
+    const nextUrl = `${routerLocation.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+    if (nextUrl === `${routerLocation.pathname}${routerLocation.search}`) {
+      fetchListings(override);
+    } else {
+      navigate(nextUrl);
     }
   };
 
-  // Reset to first page when category changes
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [categoryId]);
+  const activeCategoryName =
+    caregiverTypes.find((t2) => String(t2.id) === String(categoryId))?.name || t('All Providers');
+
+  const paginatedCaregivers = caregivers.slice(
+    (currentPage - 1) * ITEMS_PER_PAGE,
+    currentPage * ITEMS_PER_PAGE
+  );
+
+  // Group results by caregiver category, preserving relevance order
+  const groupedResults = (() => {
+    const groups: { typeName: string; items: any[] }[] = [];
+    for (const cg of paginatedCaregivers) {
+      const typeName = cg.type || t('Provider');
+      const last = groups[groups.length - 1];
+      if (last && last.typeName === typeName) last.items.push(cg);
+      else groups.push({ typeName, items: [cg] });
+    }
+    return groups;
+  })();
 
   return (
-    <div className="flex flex-col py-4 px-4 overflow-x-hidden min-h-screen">
-      {/* Header with Search/Filter */}
-      <div className="flex items-center justify-between mb-6 gap-4">
-        <button 
-          onClick={() => navigate(-1)}
-          className="p-3 bg-white border border-slate-200 rounded-xl shadow-sm active:scale-95 transition-all"
-        >
-          <ArrowLeft className="w-5 h-5 text-slate-600" />
-        </button>
-        
-        <form onSubmit={handleSearch} className="flex-1 relative group">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 group-focus-within:text-primary transition-colors" />
-          <input 
-            type="text" 
-            placeholder={`Search ${category?.name || 'Healthcare'}...`}
-            className="w-full bg-white border border-slate-200 rounded-xl py-3 pl-10 pr-4 shadow-sm focus:outline-none focus:border-primary transition-all text-sm font-medium"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </form>
+    <div className="flex flex-col px-4 pb-2 pt-0 md:px-6 lg:px-8 bg-slate-50 space-y-4 lg:space-y-5">
+      {/* Sticky search + category filters (pins flush below the app header) */}
+      <div className="sticky top-[78px] lg:top-[82px] z-30 -mx-4 px-4 md:-mx-6 md:px-6 lg:-mx-8 lg:px-8 pt-3 pb-2.5 bg-slate-50/95 backdrop-blur-sm border-b border-slate-200/50">
+        {/* Search Bar */}
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => navigate(-1)}
+            aria-label="Go back"
+            className="w-11 h-11 bg-white border border-slate-200/70 rounded-xl shadow-xs flex items-center justify-center active:scale-95 transition-all shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4 text-slate-700" />
+          </button>
 
-        <button className="p-3 bg-primary text-white rounded-xl shadow-lg shadow-primary/20 active:scale-95 transition-all">
-          <Filter className="w-5 h-5" />
-        </button>
-      </div>
-
-      <div className="mb-6">
-        <h2 className="text-2xl font-black text-slate-900 tracking-tight italic">
-          {category ? `${category.icon} ${category.name}s` : 'Registered Professionals'}
-        </h2>
-        <p className="text-slate-500 text-[10px] font-black uppercase tracking-widest">
-          {loading ? 'Consulting Registry...' : `Confirmed ${caregivers.length} matches in regional ledger`}
-        </p>
-      </div>
-
-      {/* Results List */}
-      <div className="flex flex-col gap-4 pb-24">
-        {loading ? (
-          Array(5).fill(0).map((_, i) => (
-            <div key={i} className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100/50 flex gap-4 animate-pulse">
-              <div className="w-24 h-24 rounded-2xl bg-slate-200" />
-              <div className="flex-1 py-1">
-                <div className="h-5 bg-slate-200 rounded-md w-3/4 mb-2" />
-                <div className="h-3 bg-slate-200 rounded-md w-1/2 mb-4" />
-                <div className="flex gap-2 mb-2">
-                  <div className="h-5 w-20 bg-slate-100 rounded-lg" />
-                  <div className="h-5 w-20 bg-slate-100 rounded-lg" />
-                </div>
-                <div className="h-8 w-full bg-slate-100 rounded-xl" />
-              </div>
-            </div>
-          ))
-        ) : caregivers.length > 0 ? (
-          <>
-          {caregivers.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((caregiver, idx) => (
-            <motion.div
-              key={caregiver.id}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: idx * 0.05 }}
-            >
-              <CaregiverCard caregiver={caregiver} />
-            </motion.div>
-          ))}
-          <div className="mt-8">
-            <Pagination 
-              currentPage={currentPage}
-              totalItems={caregivers.length}
-              onPageChange={setCurrentPage}
+          <form onSubmit={handleSearch} className="flex-1 relative">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+            {!searchFocused && !searchQuery && (
+              <TypewriterPlaceholder active />
+            )}
+            <input
+              type="text"
+              placeholder=""
+              aria-label={t('Search providers')}
+              className={cn(
+                "w-full h-11 bg-white border border-slate-200/70 rounded-xl pl-10 shadow-xs focus:outline-none focus:border-primary transition-all text-xs sm:text-sm font-semibold text-slate-800",
+                searchQuery ? "pr-10" : "pr-4"
+              )}
+              value={searchQuery}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              onChange={(e) => setSearchQuery(e.target.value)}
             />
-          </div>
-          </>
-        ) : (
-          <div className="flex flex-col items-center justify-center py-20 text-center">
-            <div className="w-20 h-20 bg-slate-50 rounded-full flex items-center justify-center text-4xl mb-4 grayscale">
-              {category?.icon || '🔍'}
-            </div>
-            <h3 className="font-black text-slate-900 mb-1">Registry Entry Not Found</h3>
-            <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest max-w-[240px]">No verified providers currently listed in this sector.</p>
-            <button 
-              onClick={() => navigate('/home')}
-              className="mt-6 text-primary font-black uppercase tracking-[0.3em] text-[10px]"
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => {
+                  setSearchQuery('');
+                  if (routerLocation.search.includes('q=')) {
+                    navigate(categoryId ? `/listing/${categoryId}` : '/listing', { replace: true });
+                  }
+                }}
+                className="absolute right-0 top-1/2 -translate-y-1/2 w-11 h-11 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </form>
+        </div>
+
+        {/* Category Filter Chips */}
+        {caregiverTypes.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto touch-pan-x pb-0.5 no-scrollbar mt-3">
+            <button
+              type="button"
+              onClick={() => navigate(`/listing${routerLocation.search}`)}
+              className={cn(
+                "min-h-[44px] px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap border transition-colors shrink-0 inline-flex items-center",
+                !categoryId
+                  ? "bg-primary text-white border-primary"
+                  : "bg-white text-slate-600 border-slate-200 hover:border-primary/40"
+              )}
             >
-              Return to Nexus
+              {t('All')}
             </button>
+            {caregiverTypes.map((ct) => (
+              <button
+                key={ct.id}
+                type="button"
+                onClick={() => navigate(`/listing/${ct.id}${routerLocation.search}`)}
+                className={cn(
+                  "min-h-[44px] px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap border transition-colors shrink-0 inline-flex items-center",
+                  String(categoryId) === String(ct.id)
+                    ? "bg-primary text-white border-primary"
+                    : "bg-white text-slate-600 border-slate-200 hover:border-primary/40"
+                )}
+              >
+                {ct.name}
+              </button>
+            ))}
           </div>
         )}
       </div>
+
+      {/* Results Header + Location Switcher + Sort */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="min-w-0">
+          <h2 className="font-heading text-base font-bold text-slate-900 truncate">{activeCategoryName}</h2>
+          <p className="text-xs text-slate-500">
+            {loading ? t('Loading...') : `${caregivers.length} ${caregivers.length === 1 ? t('result') : t('results')}`}
+          </p>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
+          <label className="relative inline-flex items-center flex-1 sm:flex-initial">
+            <span className="sr-only">{t('Sort results')}</span>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="w-full sm:w-auto appearance-none [background-image:none] h-11 pl-3 pr-8 rounded-xl bg-white border border-slate-200/80 text-slate-700 text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
+            >
+              <option value="relevant">{t('Relevant')}</option>
+              <option value="nearest">{t('Nearest first')}</option>
+              <option value="rating_asc">{t('Rating low-high')}</option>
+              <option value="rating_desc">{t('Rating high-low')}</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 pointer-events-none" />
+          </label>
+
+          <button
+            type="button"
+            onClick={() => setIsLocationModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 h-11 px-3.5 rounded-xl bg-white border border-slate-200/80 text-primary text-xs font-bold hover:bg-slate-50 active:scale-95 transition-all flex-[1.3] sm:flex-initial min-w-0"
+          >
+            <MapPin className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate max-w-[160px]">{t(locationName)}</span>
+            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+          </button>
+        </div>
+      </div>
+
+      {/* Hint when results are based on the user's current location */}
+      {localStorage.getItem('user_location_type') === 'lat' && (
+        <p className="flex items-center gap-1.5 text-2xs font-semibold text-slate-500 -mt-2">
+          <MapPin className="w-3 h-3 text-primary shrink-0" />
+          {t('Looking for any other location? Choose location above.')}
+        </p>
+      )}
+
+      {/* Caregiver Cards */}
+      <div className="space-y-3">
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {Array(6).fill(0).map((_, i) => (
+              <div key={i} className="bg-white rounded-2xl p-4 border border-slate-200/70 flex gap-3.5 animate-pulse">
+                <div className="w-14 h-14 rounded-2xl bg-slate-100 shrink-0" />
+                <div className="flex-1 py-1 space-y-2">
+                  <div className="h-4 bg-slate-100 rounded w-2/3" />
+                  <div className="h-3 bg-slate-100 rounded w-1/2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : paginatedCaregivers.length > 0 ? (
+          <>
+            {groupedResults.map((group, gi) => (
+              <div key={`${group.typeName}-${gi}`} className="space-y-3">
+                {groupedResults.length > 1 && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <span className="text-2xs font-black uppercase tracking-widest text-slate-400">{group.typeName}</span>
+                    <span className="h-px flex-1 bg-slate-200" />
+                    <span className="text-2xs font-bold text-slate-400">{group.items.length}</span>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                  {group.items.map((cg) => (
+                    <CaregiverCard key={cg.id} caregiver={cg} />
+                  ))}
+                </div>
+              </div>
+            ))}
+            {caregivers.length > ITEMS_PER_PAGE && (
+              <Pagination
+                currentPage={currentPage}
+                totalItems={caregivers.length}
+                onPageChange={setCurrentPage}
+              />
+            )}
+          </>
+        ) : (
+          <div className="bg-white rounded-2xl p-8 sm:p-10 border border-dashed border-slate-200 text-center space-y-3">
+            <MapPin className="w-8 h-8 text-slate-300 mx-auto" />
+            <p className="text-xs font-semibold text-slate-500">
+              {t('No providers matched your filters in')} {locationName}.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {(searchQuery || categoryId) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    navigate('/listing');
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200 transition-colors"
+                >
+                  {t('Clear Filters')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleSelectLocation({ value: '', type: 'all', name: 'All Odisha' })}
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-primary text-white text-xs font-bold"
+              >
+                {t('Show All Odisha')}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <LocationPickerSheet
+        open={isLocationModalOpen}
+        currentLocationName={locationName}
+        onClose={() => setIsLocationModalOpen(false)}
+        onSelectLocation={handleSelectLocation}
+      />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import fs from "fs";
 import crypto from "crypto";
 import admin from "firebase-admin";
 import nodemailer from "nodemailer";
+import { GoogleGenAI } from "@google/genai";
 
 dotenv.config({ override: true });
 
@@ -57,9 +58,97 @@ function processBase64Image(base64Str: any): any {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Orphan-image cleanup: keep the uploads directory in sync with the database.
+// Every image is stored as /uploads/<uuid>.<ext>; whenever a row is replaced
+// or permanently removed, the referenced files are deleted from disk.
+// ---------------------------------------------------------------------------
+function collectUploadFiles(value: any, found: Set<string>): void {
+  if (value === null || value === undefined) return;
+  if (typeof value === "string") {
+    if (value.trim().startsWith("[")) {
+      try { collectUploadFiles(JSON.parse(value), found); return; } catch { /* plain string */ }
+    }
+    const re = /\/uploads\/([A-Za-z0-9._-]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(value)) !== null) found.add(m[1]);
+  } else if (Array.isArray(value)) {
+    value.forEach(v => collectUploadFiles(v, found));
+  } else if (typeof value === "object") {
+    Object.values(value).forEach(v => collectUploadFiles(v, found));
+  }
+}
+
+/** Delete the /uploads files referenced by the given DB values. Returns count deleted. */
+function deleteUploadFiles(...values: any[]): number {
+  const files = new Set<string>();
+  values.forEach(v => collectUploadFiles(v, files));
+  let deleted = 0;
+  for (const name of files) {
+    const full = path.join(UPLOADS_DIR, name);
+    // Never delete anything outside the uploads directory
+    if (path.dirname(full) !== UPLOADS_DIR) continue;
+    try {
+      if (fs.existsSync(full)) {
+        fs.unlinkSync(full);
+        deleted++;
+      }
+    } catch (e) {
+      console.warn(`[uploads] Failed to delete ${name}:`, e);
+    }
+  }
+  if (deleted > 0) console.log(`[uploads] Deleted ${deleted} orphaned image file(s)`);
+  return deleted;
+}
+
+/**
+ * Snapshot helper: fetch the image-holding columns of `table` rows matching
+ * `whereSql`. Returns the values flattened; tolerates missing columns.
+ */
+async function snapshotUploadValues(
+  pool: mysql.Pool,
+  table: string,
+  whereSql: string,
+  params: any[],
+  columns: string[]
+): Promise<any[]> {
+  try {
+    const [rows]: any = await pool.query(
+      `SELECT ${columns.join(", ")} FROM ${table} WHERE ${whereSql}`,
+      params
+    );
+    const out: any[] = [];
+    for (const row of rows) for (const c of columns) out.push(row[c]);
+    return out;
+  } catch {
+    return []; // table or column not present for this entity type
+  }
+}
+
+/** Delete upload files that existed in `before` but no longer appear in `after`. */
+function deleteReplacedUploads(before: any[], after: any[]): void {
+  const beforeFiles = new Set<string>();
+  before.forEach(v => collectUploadFiles(v, beforeFiles));
+  const afterFiles = new Set<string>();
+  after.forEach(v => collectUploadFiles(v, afterFiles));
+  const removed = [...beforeFiles].filter(f => !afterFiles.has(f));
+  if (removed.length > 0) deleteUploadFiles(...removed.map(f => `/uploads/${f}`));
+}
+
+/** Every caregiver-owned table/column that can hold /uploads image references. */
+const CAREGIVER_IMAGE_COLUMNS: Record<string, string[]> = {
+  md_caregiver_individual_profiles: ["profile_photo", "document_medical_license", "document_identity_evidence"],
+  md_caregiver_business_profiles: ["logo"],
+  md_caregiver_diagnostic_profiles: ["banner_photo"],
+  md_caregiver_hospital_profiles: ["banner_photo"],
+  md_caregiver_drugstore_profiles: ["banner_photo"],
+  md_caregiver_ambulance_profiles: ["banner_photo"],
+  md_caregiver_mortuary_profiles: ["banner_photo"],
+  md_caregiver_vehicles: ["vehicle_image"],
+};
+
 export async function createApp() {
   const app = express();
-
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
   app.use('/uploads', express.static(UPLOADS_DIR));
@@ -90,6 +179,70 @@ export async function createApp() {
     return pool;
   }
 
+  // Signed token helpers (HMAC-SHA256 over base64url(JSON payload))
+  const ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || 'mdaaktar-dev-secret-change-me';
+
+  const signToken = (payload: Record<string, any>, ttlMs: number): string => {
+    const body = JSON.stringify({ ...payload, exp: Date.now() + ttlMs });
+    const payloadB64 = Buffer.from(body, 'utf-8').toString('base64url');
+    const hmac = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payloadB64).digest('base64url');
+    return `${payloadB64}.${hmac}`;
+  };
+
+  const verifyToken = (token: string | undefined | null): Record<string, any> | null => {
+    if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+    const [payloadB64, hmac] = token.split('.');
+    if (!payloadB64 || !hmac) return null;
+    const expected = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payloadB64).digest('base64url');
+    const hmacBuf = Buffer.from(hmac, 'utf-8');
+    const expectedBuf = Buffer.from(expected, 'utf-8');
+    if (hmacBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(hmacBuf, expectedBuf)) return null;
+    try {
+      const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8'));
+      if (!payload || typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
+      return payload;
+    } catch {
+      return null;
+    }
+  };
+
+  // Admin auth middleware: accepts signed token from 'admin_session' cookie or Authorization: Bearer
+  const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    let token: string | undefined;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice('Bearer '.length).trim();
+    }
+    if (!token && req.headers.cookie) {
+      for (const cookie of String(req.headers.cookie).split(';')) {
+        const eqIdx = cookie.indexOf('=');
+        if (eqIdx === -1) continue;
+        const name = cookie.slice(0, eqIdx).trim();
+        if (name === 'admin_session') {
+          token = cookie.slice(eqIdx + 1).trim();
+          break;
+        }
+      }
+    }
+    const payload = verifyToken(token);
+    if (!payload || payload.role !== 'admin') {
+      return res.status(401).json({ status: 'error', message: 'Unauthorized' });
+    }
+    (req as any).admin = payload;
+    next();
+  };
+
+  // Fields that must never leave the server
+  const SENSITIVE_FIELDS = ['password_hash', 'reset_otp', 'reset_otp_expires'];
+  const stripSensitive = (row: any): any => {
+    if (!row || typeof row !== 'object') return row;
+    const copy = { ...row };
+    for (const field of SENSITIVE_FIELDS) delete copy[field];
+    return copy;
+  };
+
+  const AUTH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
   // API Routes
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok" });
@@ -116,19 +269,47 @@ export async function createApp() {
       const mysqlPool = getPool();
       if (!mysqlPool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
-      // In a real app, passwords should be hashed (bcrypt). 
-      // For this migration, we check against the database table md_admins.
       const [rows]: any = await mysqlPool.query(
-        "SELECT id, email FROM md_admins WHERE email = ? AND password = ?",
-        [email, password]
+        "SELECT id, email, password, name FROM md_admins WHERE email = ? LIMIT 1",
+        [email]
       );
 
-      if (rows.length > 0) {
-        // Simple token for demonstration. In production use JWT or session cookies.
-        res.json({ success: true, user: rows[0], token: `admin-session-${Date.now()}` });
-      } else {
-        res.status(401).json({ success: false, message: "Invalid superadmin credentials" });
+      if (rows.length === 0) {
+        return res.status(401).json({ success: false, message: "Invalid credentials" });
       }
+
+      const admin = rows[0];
+      let passwordMatches = false;
+
+      if (admin.password && String(admin.password).includes(':')) {
+        // Hashed password: verify with scrypt
+        passwordMatches = verifyPassword(String(password), String(admin.password));
+      } else if (admin.password) {
+        // Legacy plaintext row: compare, then upgrade to hashed on first login
+        passwordMatches = String(admin.password) === String(password);
+        if (passwordMatches) {
+          try {
+            await mysqlPool.query("UPDATE md_admins SET password = ? WHERE id = ?", [hashPassword(String(password)), admin.id]);
+          } catch (e) {
+            console.error("Failed to upgrade legacy admin password:", e);
+          }
+        }
+      }
+
+      if (!passwordMatches) {
+        return res.status(401).json({ success: false, message: "Invalid credentials" });
+      }
+
+      // Issue signed session token (12h), as httpOnly cookie and in the JSON body
+      const token = signToken({ role: 'admin', email: admin.email }, 12 * 60 * 60 * 1000);
+      res.cookie('admin_session', token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 12 * 60 * 60 * 1000,
+        path: '/'
+      });
+      res.json({ success: true, user: { id: admin.id, email: admin.email, name: admin.name }, token });
     } catch (error: any) {
       console.error("Auth Error:", error);
       res.status(500).json({ success: false, message: error.message });
@@ -136,7 +317,7 @@ export async function createApp() {
   });
 
   // Admin Dashboard Statistics
-  app.get("/api/admin/dashboard-stats", async (req, res) => {
+  app.get("/api/admin/dashboard-stats", requireAdmin, async (req, res) => {
     try {
       const mysqlPool = getPool();
       if (!mysqlPool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -240,7 +421,7 @@ export async function createApp() {
     }
   });
 
-  app.get("/api/admin/notifications", async (req, res) => {
+  app.get("/api/admin/notifications", requireAdmin, async (req, res) => {
     const trashed = req.query.trashed === 'true';
     try {
       const pool = getPool();
@@ -255,8 +436,8 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/admin/notifications", async (req, res) => {
-    const { title, message, type, targetType, expiresAt } = req.body;
+  app.post("/api/admin/notifications", requireAdmin, async (req, res) => {
+    const { title, message, type, targetType, userId, expiresAt } = req.body;
     if (!title || !message) return res.status(400).json({ status: "error", message: "Missing required fields" });
     
     try {
@@ -264,8 +445,8 @@ export async function createApp() {
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
       await pool.query(
-        "INSERT INTO md_notifications (title, message, type, target_type, expires_at) VALUES (?, ?, ?, ?, ?)",
-        [title, message, type || 'info', targetType || 'all', expiresAt || null]
+        "INSERT INTO md_notifications (title, message, type, target_type, user_id, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [title, message, type || 'info', targetType || 'all', targetType === 'individual' ? (userId ?? null) : null, expiresAt || null]
       );
       res.json({ status: "success" });
     } catch (error: any) {
@@ -286,7 +467,7 @@ export async function createApp() {
     }
   });
 
-  app.delete("/api/admin/notifications/:id", async (req, res) => {
+  app.delete("/api/admin/notifications/:id", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const permanent = req.query.permanent === 'true';
     try {
@@ -303,7 +484,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/admin/notifications/:id/restore", async (req, res) => {
+  app.post("/api/admin/notifications/:id/restore", requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -333,59 +514,341 @@ export async function createApp() {
     }
   });
 
-  // User Login for Caregivers and Beneficiaries
+  // Password hashing helpers (scrypt)
+  const hashPassword = (password: string): string => {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+    return `${salt}:${derived}`;
+  };
+
+  const verifyPassword = (password: string, stored: string): boolean => {
+    if (!stored || !stored.includes(':')) return false;
+    const [salt, keyHex] = stored.split(':');
+    const derived = crypto.scryptSync(password, salt, 64);
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    if (derived.length !== keyBuf.length) return false;
+    return crypto.timingSafeEqual(derived, keyBuf);
+  };
+
+  const buildAuthResponse = async (pool: mysql.Pool, userType: 'BENEFICIARY' | 'CAREGIVER', row: any) => {
+    const auth_token = signToken({ uid: row.id, ut: userType }, AUTH_TOKEN_TTL_MS);
+    if (userType === 'BENEFICIARY') {
+      await pool.query("UPDATE md_beneficiaries SET last_seen = NOW() WHERE id = ?", [row.id]);
+      const isFinished = !!(row.first_name && row.last_name && row.pincode && row.city && row.address);
+      return {
+        status: "success",
+        userType: "BENEFICIARY",
+        userId: row.id,
+        isProfileFinished: isFinished,
+        auth_token,
+        data: { ...stripSensitive(row), auth_token }
+      };
+    }
+
+    const id = row.id;
+    await pool.query("UPDATE md_caregivers SET last_seen = NOW() WHERE id = ?", [id]);
+    const [ctRows]: any = await pool.query("SELECT name FROM md_caregiver_types WHERE id = ?", [row.caregiver_type_id]);
+    const [ip]: any = await pool.query("SELECT * FROM md_caregiver_individual_profiles WHERE caregiver_id = ?", [id]);
+    const [bp]: any = await pool.query("SELECT * FROM md_caregiver_business_profiles WHERE caregiver_id = ?", [id]);
+    const [dp]: any = await pool.query("SELECT * FROM md_caregiver_diagnostic_profiles WHERE caregiver_id = ?", [id]);
+    const [hp]: any = await pool.query("SELECT * FROM md_caregiver_hospital_profiles WHERE caregiver_id = ?", [id]);
+    const [dsp]: any = await pool.query("SELECT * FROM md_caregiver_drugstore_profiles WHERE caregiver_id = ?", [id]);
+    const [ap]: any = await pool.query("SELECT * FROM md_caregiver_ambulance_profiles WHERE caregiver_id = ?", [id]);
+    const [mp]: any = await pool.query("SELECT * FROM md_caregiver_mortuary_profiles WHERE caregiver_id = ?", [id]);
+    const [spec]: any = await pool.query("SELECT speciality_id FROM md_caregiver_specialities WHERE caregiver_id = ?", [id]);
+    const [qual]: any = await pool.query("SELECT * FROM md_caregiver_qualifications WHERE caregiver_id = ?", [id]);
+    const [avail]: any = await pool.query("SELECT * FROM md_caregiver_availability WHERE caregiver_id = ?", [id]);
+    const [locs]: any = await pool.query("SELECT * FROM md_caregiver_locations WHERE caregiver_id = ? ORDER BY sort_order ASC", [id]);
+
+    const profile = ip[0] || dp[0] || hp[0] || dsp[0] || ap[0] || mp[0] || bp[0] || {};
+    const typeName = ctRows[0]?.name || '';
+    const hasName = !!(profile.first_name || profile.business_name);
+    const hasLocation = !!(profile.pincode || locs.length > 0);
+    const isFinished = !!(hasName && hasLocation && row.caregiver_type_id && (ip[0] ? (qual.length > 0 || avail.length > 0) : true));
+
+    return {
+      status: "success",
+      userType: "CAREGIVER",
+      userId: id,
+      isProfileFinished: isFinished,
+      auth_token,
+      data: {
+        ...stripSensitive(row),
+        auth_token,
+        type_name: typeName,
+        profile,
+        specialities: spec.map((s: any) => s.speciality_id),
+        availability: avail,
+        locations: locs
+      }
+    };
+  };
+
+  // User Login for Caregivers and Beneficiaries (OTP / identifier)
   app.post("/api/auth/login", async (req, res) => {
-    const { mobile } = req.body;
+    const { mobile, identifier } = req.body;
+    const lookup = String(identifier || mobile || '').trim();
+    const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
     const pool = getPool();
     if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
     try {
-      // 1. Check Beneficiaries
-      const [bRows]: any = await pool.query("SELECT * FROM md_beneficiaries WHERE mobile = ? AND is_deleted = 0", [mobile]);
+      const [bRows]: any = await pool.query(
+        "SELECT * FROM md_beneficiaries WHERE (mobile = ? OR whatsapp = ? OR LOWER(email) = LOWER(?)) AND is_deleted = 0 LIMIT 1",
+        [cleanDigits || lookup, cleanDigits || lookup, lookup]
+      );
+      if (bRows.length > 0) {
+        return res.json(await buildAuthResponse(pool, 'BENEFICIARY', bRows[0]));
+      }
+
+      const [cRows]: any = await pool.query(
+        `SELECT c.* FROM md_caregivers c
+         LEFT JOIN md_caregiver_individual_profiles ip ON c.id = ip.caregiver_id
+         LEFT JOIN md_caregiver_business_profiles bp ON c.id = bp.caregiver_id
+         WHERE c.is_deleted = 0 AND (c.mobile = ? OR ip.whatsapp = ? OR LOWER(ip.email) = LOWER(?) OR LOWER(bp.email) = LOWER(?))
+         LIMIT 1`,
+        [cleanDigits || lookup, cleanDigits || lookup, lookup, lookup]
+      );
+      if (cRows.length > 0) {
+        return res.json(await buildAuthResponse(pool, 'CAREGIVER', cRows[0]));
+      }
+
+      return res.status(404).json({ status: "error", message: "User not found. Please register." });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Alternative Login with Mobile / WhatsApp / Email + Password
+  app.post("/api/auth/login-password", async (req, res) => {
+    const { identifier, password } = req.body;
+    const lookup = String(identifier || '').trim();
+    const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
+    if (!lookup || !password) {
+      return res.status(400).json({ status: "error", message: "Please enter your mobile/email and password." });
+    }
+
+    const pool = getPool();
+    if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+    try {
+      const [bRows]: any = await pool.query(
+        "SELECT * FROM md_beneficiaries WHERE (mobile = ? OR whatsapp = ? OR LOWER(email) = LOWER(?)) AND is_deleted = 0 LIMIT 1",
+        [cleanDigits || lookup, cleanDigits || lookup, lookup]
+      );
       if (bRows.length > 0) {
         const user = bRows[0];
-        await pool.query("UPDATE md_beneficiaries SET last_seen = NOW() WHERE id = ?", [user.id]);
-        const isFinished = !!(user.first_name && user.pincode && user.city);
-        return res.json({ 
-          status: "success", 
-          userType: "BENEFICIARY", 
-          userId: user.id, 
-          isProfileFinished: isFinished,
-          data: user 
-        });
+        if (!user.password_hash) {
+          return res.status(401).json({ status: "error", message: "No password is set for this account yet. Please sign in with OTP or use Forgot Password to set one." });
+        }
+        if (!verifyPassword(password, user.password_hash)) {
+          return res.status(401).json({ status: "error", message: "Incorrect password. Please try again or use Forgot Password." });
+        }
+        return res.json(await buildAuthResponse(pool, 'BENEFICIARY', user));
       }
 
-      // 2. Check Caregivers
-      const [cRows]: any = await pool.query("SELECT * FROM md_caregivers WHERE mobile = ?", [mobile]);
+      const [cRows]: any = await pool.query(
+        `SELECT c.* FROM md_caregivers c
+         LEFT JOIN md_caregiver_individual_profiles ip ON c.id = ip.caregiver_id
+         LEFT JOIN md_caregiver_business_profiles bp ON c.id = bp.caregiver_id
+         WHERE c.is_deleted = 0 AND (c.mobile = ? OR ip.whatsapp = ? OR LOWER(ip.email) = LOWER(?) OR LOWER(bp.email) = LOWER(?))
+         LIMIT 1`,
+        [cleanDigits || lookup, cleanDigits || lookup, lookup, lookup]
+      );
       if (cRows.length > 0) {
         const caregiver = cRows[0];
-        const id = caregiver.id;
-        await pool.query("UPDATE md_caregivers SET last_seen = NOW() WHERE id = ?", [id]);
-        
-        // Detailed check for profile completeness
-        const [ip]: any = await pool.query("SELECT * FROM md_caregiver_individual_profiles WHERE caregiver_id = ?", [id]);
-        const [bp]: any = await pool.query("SELECT * FROM md_caregiver_business_profiles WHERE caregiver_id = ?", [id]);
-        const [spec]: any = await pool.query("SELECT * FROM md_caregiver_specialities WHERE caregiver_id = ?", [id]);
-        const [qual]: any = await pool.query("SELECT * FROM md_caregiver_qualifications WHERE caregiver_id = ?", [id]);
-        const [avail]: any = await pool.query("SELECT * FROM md_caregiver_availability WHERE caregiver_id = ?", [id]);
-
-        const profile = ip[0] || bp[0];
-        const isFinished = !!(profile && profile.first_name && spec.length > 0 && qual.length > 0 && avail.length > 0);
-
-        return res.json({ 
-          status: "success", 
-          userType: "CAREGIVER", 
-          userId: caregiver.id, 
-          isProfileFinished: isFinished,
-          data: {
-            ...caregiver,
-            profile: profile || {}
-          }
-        });
+        if (!caregiver.password_hash) {
+          return res.status(401).json({ status: "error", message: "No password is set for this account yet. Please sign in with OTP or use Forgot Password to set one." });
+        }
+        if (!verifyPassword(password, caregiver.password_hash)) {
+          return res.status(401).json({ status: "error", message: "Incorrect password. Please try again or use Forgot Password." });
+        }
+        return res.json(await buildAuthResponse(pool, 'CAREGIVER', caregiver));
       }
 
-      // 3. Not found
-      return res.status(404).json({ status: "error", message: "User not found. Please register." });
+      return res.status(404).json({ status: "error", message: "No account found with that mobile, WhatsApp, or email." });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Set or Update Password for logged-in / newly registered user
+  app.post("/api/auth/set-password", async (req, res) => {
+    const { userId, userType, password, auth_token } = req.body;
+    if (!userId || !userType || !password || String(password).length < 6) {
+      return res.status(400).json({ status: "error", message: "Password must be at least 6 characters." });
+    }
+    // Require a signed auth token matching this exact user/type (prevents account takeover)
+    const tokenPayload = verifyToken(auth_token);
+    if (!tokenPayload || tokenPayload.uid !== Number(userId) || tokenPayload.ut !== userType) {
+      return res.status(401).json({ status: "error", message: "Unauthorized" });
+    }
+    const pool = getPool();
+    if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+    try {
+      const tableName = userType === 'BENEFICIARY' ? 'md_beneficiaries' : 'md_caregivers';
+      const hashed = hashPassword(String(password));
+      await pool.query(`UPDATE ${tableName} SET password_hash = ? WHERE id = ?`, [hashed, userId]);
+      res.json({ status: "success", message: "Password saved." });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Forgot Password - send 6-digit code via Email (if SMTP configured) or Test Mode
+  app.post("/api/auth/forgot-password", async (req, res) => {
+    const { identifier } = req.body;
+    const lookup = String(identifier || '').trim();
+    const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
+    if (!lookup) return res.status(400).json({ status: "error", message: "Enter your registered mobile, WhatsApp, or email." });
+
+    const pool = getPool();
+    if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+    try {
+      const [orgRows]: any = await pool.query("SELECT test_mode, org_name FROM md_org_settings LIMIT 1");
+      const isTestMode = Boolean(orgRows[0]?.test_mode);
+      const orgName = orgRows[0]?.org_name || 'MoDaaktar';
+
+      let targetTable: 'md_beneficiaries' | 'md_caregivers' | null = null;
+      let targetId: number | null = null;
+      let targetEmail: string | null = null;
+      let targetMobile: string | null = null;
+
+      const [bRows]: any = await pool.query(
+        "SELECT id, email, mobile FROM md_beneficiaries WHERE (mobile = ? OR whatsapp = ? OR LOWER(email) = LOWER(?)) AND is_deleted = 0 LIMIT 1",
+        [cleanDigits || lookup, cleanDigits || lookup, lookup]
+      );
+      if (bRows.length > 0) {
+        targetTable = 'md_beneficiaries';
+        targetId = bRows[0].id;
+        targetEmail = bRows[0].email;
+        targetMobile = bRows[0].mobile;
+      } else {
+        const [cRows]: any = await pool.query(
+          `SELECT c.id, c.mobile, COALESCE(ip.email, bp.email) as email
+           FROM md_caregivers c
+           LEFT JOIN md_caregiver_individual_profiles ip ON c.id = ip.caregiver_id
+           LEFT JOIN md_caregiver_business_profiles bp ON c.id = bp.caregiver_id
+           WHERE c.is_deleted = 0 AND (c.mobile = ? OR ip.whatsapp = ? OR LOWER(ip.email) = LOWER(?) OR LOWER(bp.email) = LOWER(?))
+           LIMIT 1`,
+          [cleanDigits || lookup, cleanDigits || lookup, lookup, lookup]
+        );
+        if (cRows.length > 0) {
+          targetTable = 'md_caregivers';
+          targetId = cRows[0].id;
+          targetEmail = cRows[0].email;
+          targetMobile = cRows[0].mobile;
+        }
+      }
+
+      if (!targetTable || !targetId) {
+        return res.status(404).json({ status: "error", message: "No account found for that mobile, WhatsApp, or email." });
+      }
+
+      const code = isTestMode ? '111111' : String(Math.floor(100000 + Math.random() * 900000));
+      const expires = Date.now() + 15 * 60 * 1000;
+      await pool.query(`UPDATE ${targetTable} SET reset_otp = ?, reset_otp_expires = ? WHERE id = ?`, [code, expires, targetId]);
+
+      let emailSent = false;
+      if (targetEmail && !isTestMode) {
+        try {
+          const [smtpRows]: any = await pool.query("SELECT * FROM md_smtp_settings LIMIT 1");
+          const smtp = smtpRows[0];
+          if (smtp?.host && smtp?.username) {
+            const transporter = nodemailer.createTransport({
+              host: smtp.host,
+              port: Number(smtp.port) || 587,
+              secure: Number(smtp.port) === 465 || smtp.encryption === 'SSL',
+              auth: { user: smtp.username, pass: smtp.password }
+            });
+            await transporter.sendMail({
+              from: smtp.from_email ? `"${smtp.from_name || orgName}" <${smtp.from_email}>` : smtp.username,
+              to: targetEmail,
+              subject: `${orgName} Password Reset Code`,
+              html: `<p>Your ${orgName} password reset code is <strong>${code}</strong>. It expires in 15 minutes.</p>`
+            });
+            emailSent = true;
+          }
+        } catch (mailErr) {
+          console.warn("Forgot-password email send failed:", mailErr);
+        }
+      }
+
+      res.json({
+        status: "success",
+        channel: emailSent ? 'email' : (targetMobile ? 'mobile' : 'email'),
+        maskedTarget: emailSent ? targetEmail : (targetMobile ? `+91 ******${targetMobile.slice(-4)}` : targetEmail),
+        testMode: isTestMode,
+        message: isTestMode
+          ? "Test mode active: use verification code 111111."
+          : emailSent
+            ? `Verification code sent to ${targetEmail}.`
+            : "Verification code generated. Use OTP verification on your registered mobile or contact support if email is not configured."
+      });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Reset Password with 6-digit code
+  app.post("/api/auth/reset-password", async (req, res) => {
+    const { identifier, code, newPassword } = req.body;
+    const lookup = String(identifier || '').trim();
+    const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
+    if (!lookup || !code || !newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({ status: "error", message: "Please provide the 6-digit code and a new password (at least 6 characters)." });
+    }
+
+    const pool = getPool();
+    if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+    try {
+      const [orgRows]: any = await pool.query("SELECT test_mode FROM md_org_settings LIMIT 1");
+      const isTestMode = Boolean(orgRows[0]?.test_mode);
+
+      let tableName: 'md_beneficiaries' | 'md_caregivers' | null = null;
+      let row: any = null;
+
+      const [bRows]: any = await pool.query(
+        "SELECT id, reset_otp, reset_otp_expires FROM md_beneficiaries WHERE (mobile = ? OR whatsapp = ? OR LOWER(email) = LOWER(?)) AND is_deleted = 0 LIMIT 1",
+        [cleanDigits || lookup, cleanDigits || lookup, lookup]
+      );
+      if (bRows.length > 0) {
+        tableName = 'md_beneficiaries';
+        row = bRows[0];
+      } else {
+        const [cRows]: any = await pool.query(
+          `SELECT c.id, c.reset_otp, c.reset_otp_expires
+           FROM md_caregivers c
+           LEFT JOIN md_caregiver_individual_profiles ip ON c.id = ip.caregiver_id
+           LEFT JOIN md_caregiver_business_profiles bp ON c.id = bp.caregiver_id
+           WHERE c.is_deleted = 0 AND (c.mobile = ? OR ip.whatsapp = ? OR LOWER(ip.email) = LOWER(?) OR LOWER(bp.email) = LOWER(?))
+           LIMIT 1`,
+          [cleanDigits || lookup, cleanDigits || lookup, lookup, lookup]
+        );
+        if (cRows.length > 0) {
+          tableName = 'md_caregivers';
+          row = cRows[0];
+        }
+      }
+
+      if (!tableName || !row) {
+        return res.status(404).json({ status: "error", message: "Account not found." });
+      }
+
+      const validTestCode = isTestMode && String(code).trim() === '111111';
+      const validStoredCode = row.reset_otp && String(row.reset_otp) === String(code).trim() && Number(row.reset_otp_expires || 0) > Date.now();
+      if (!validTestCode && !validStoredCode) {
+        return res.status(400).json({ status: "error", message: "Invalid or expired verification code." });
+      }
+
+      const hashed = hashPassword(String(newPassword));
+      await pool.query(
+        `UPDATE ${tableName} SET password_hash = ?, reset_otp = NULL, reset_otp_expires = NULL WHERE id = ?`,
+        [hashed, row.id]
+      );
+      res.json({ status: "success", message: "Password updated! You can now sign in." });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
     }
@@ -433,7 +896,11 @@ export async function createApp() {
         { name: "md_caregiver_qualifications", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT, qualification_id INT, year_of_passing INT, institute_name VARCHAR(255), registration_number VARCHAR(100), registration_authority VARCHAR(100), other TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)` },
         { name: "md_caregiver_availability", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT, location_id INT, weekdays VARCHAR(255), time_slots TEXT, is_24_7 TINYINT(1) DEFAULT 0, special_attraction TEXT, booking_phone VARCHAR(20), booking_whatsapp VARCHAR(20), booking_form_url TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)` },
         { name: "md_caregiver_locations", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT, pincode VARCHAR(10), address TEXT, city VARCHAR(100), district VARCHAR(100), state VARCHAR(100), latitude DECIMAL(10, 8), longitude DECIMAL(11, 8), sort_order INT DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)` },
-        { name: "md_notifications", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(255) NOT NULL, message TEXT NOT NULL, type ENUM('info', 'alert', 'promotion', 'system') DEFAULT 'info', target_type ENUM('all', 'beneficiary', 'caregiver', 'admin', 'individual') DEFAULT 'all', user_id INT NULL, is_active TINYINT(1) DEFAULT 1, is_deleted TINYINT(1) DEFAULT 0, deleted_at TIMESTAMP NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, expires_at TIMESTAMP NULL)` }
+        { name: "md_caregiver_ratings", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT NOT NULL, beneficiary_id INT NOT NULL, rating TINYINT NOT NULL, review TEXT, is_approved TINYINT(1) DEFAULT 0, approved_at TIMESTAMP NULL, approved_by INT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, UNIQUE KEY uniq_caregiver_beneficiary (caregiver_id, beneficiary_id))` },
+        { name: "md_bookings", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT NOT NULL, beneficiary_id INT, beneficiary_name VARCHAR(150), beneficiary_mobile VARCHAR(20), booking_day VARCHAR(30), booking_date DATE NULL, time_slot VARCHAR(60), notes TEXT, status VARCHAR(30) DEFAULT 'pending', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)` },
+        { name: "md_caregiver_contact_events", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT NOT NULL, beneficiary_id INT NULL, location_id INT NULL, booking_id INT NULL, event_type VARCHAR(30) NOT NULL, phone_number VARCHAR(25) NULL, ip_address VARCHAR(45) NULL, device_info TEXT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, INDEX idx_ce_caregiver (caregiver_id), INDEX idx_ce_type (event_type), INDEX idx_ce_created (created_at))` },
+        { name: "md_notifications", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(255) NOT NULL, message TEXT NOT NULL, type ENUM('info', 'alert', 'promotion', 'system') DEFAULT 'info', target_type ENUM('all', 'beneficiary', 'caregiver', 'admin', 'individual') DEFAULT 'all', user_id INT NULL, is_active TINYINT(1) DEFAULT 1, is_deleted TINYINT(1) DEFAULT 0, deleted_at TIMESTAMP NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, expires_at TIMESTAMP NULL)` },
+        { name: "md_email_templates", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, template_key VARCHAR(100) UNIQUE, subject VARCHAR(255), body_html TEXT, is_active TINYINT(1) DEFAULT 1, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)` }
       ];
 
       for (const table of tables) {
@@ -489,10 +956,71 @@ export async function createApp() {
           await pool.query(`ALTER TABLE md_caregiver_vehicles ADD COLUMN city VARCHAR(100)`);
         }
 
+        // migration: md_caregiver_availability — booking condition text per location
+        if (table.name === 'md_caregiver_availability' && !columnNames.includes('booking_condition')) {
+          console.log(`[DB] Adding booking_condition to md_caregiver_availability`);
+          await pool.query(`ALTER TABLE md_caregiver_availability ADD COLUMN booking_condition TEXT AFTER special_attraction`);
+        }
+
+        // migration: md_caregiver_contact_events — IP + device logging
+        if (table.name === 'md_caregiver_contact_events') {
+          if (!columnNames.includes('ip_address')) {
+            console.log(`[DB] Adding ip_address to md_caregiver_contact_events`);
+            await pool.query(`ALTER TABLE md_caregiver_contact_events ADD COLUMN ip_address VARCHAR(45) NULL AFTER phone_number`);
+          }
+          if (!columnNames.includes('device_info')) {
+            await pool.query(`ALTER TABLE md_caregiver_contact_events ADD COLUMN device_info TEXT NULL AFTER ip_address`);
+          }
+        }
+
+        // migration: md_caregiver_ratings — admin edit/approval workflow
+        if (table.name === 'md_caregiver_ratings') {
+          if (!columnNames.includes('is_approved')) {
+            console.log(`[DB] Adding is_approved to md_caregiver_ratings`);
+            await pool.query(`ALTER TABLE md_caregiver_ratings ADD COLUMN is_approved TINYINT(1) DEFAULT 0 AFTER review`);
+          }
+          if (!columnNames.includes('approved_at')) {
+            await pool.query(`ALTER TABLE md_caregiver_ratings ADD COLUMN approved_at TIMESTAMP NULL AFTER is_approved`);
+          }
+          if (!columnNames.includes('approved_by')) {
+            await pool.query(`ALTER TABLE md_caregiver_ratings ADD COLUMN approved_by INT NULL AFTER approved_at`);
+          }
+        }
+
+        // migration: md_bookings — concrete booking date + cancellation timestamp
+        if (table.name === 'md_bookings') {
+          if (!columnNames.includes('booking_date')) {
+            console.log(`[DB] Adding booking_date to md_bookings`);
+            await pool.query(`ALTER TABLE md_bookings ADD COLUMN booking_date DATE NULL AFTER booking_day`);
+          }
+          if (!columnNames.includes('cancelled_at')) {
+            console.log(`[DB] Adding cancelled_at to md_bookings`);
+            await pool.query(`ALTER TABLE md_bookings ADD COLUMN cancelled_at TIMESTAMP NULL`);
+          }
+        }
+
         // migration: icon for caregiver types
-        if (table.name === 'md_caregiver_types' && !columnNames.includes('icon')) {
-          console.log(`[DB] Adding icon to md_caregiver_types`);
-          await pool.query(`ALTER TABLE md_caregiver_types ADD COLUMN icon VARCHAR(255)`);
+        if (table.name === 'md_caregiver_types') {
+          if (!columnNames.includes('icon')) {
+            console.log(`[DB] Adding icon to md_caregiver_types`);
+            await pool.query(`ALTER TABLE md_caregiver_types ADD COLUMN icon VARCHAR(255)`);
+          }
+          if (!columnNames.includes('bg_image')) {
+            console.log(`[DB] Adding bg_image to md_caregiver_types`);
+            await pool.query(`ALTER TABLE md_caregiver_types ADD COLUMN bg_image LONGTEXT NULL`);
+          }
+          if (!columnNames.includes('icon_image')) {
+            console.log(`[DB] Adding icon_image to md_caregiver_types`);
+            await pool.query(`ALTER TABLE md_caregiver_types ADD COLUMN icon_image LONGTEXT NULL`);
+          }
+        }
+
+        // migration: search keywords for speciality/diagnostic taxonomies
+        if (['md_speciality_types', 'md_specialities', 'md_diagnostic_types', 'md_diagnostic_services'].includes(table.name)) {
+          if (!columnNames.includes('keywords')) {
+            console.log(`[DB] Adding keywords to ${table.name}`);
+            await pool.query(`ALTER TABLE ${table.name} ADD COLUMN keywords TEXT NULL`);
+          }
         }
 
         // Fix column types for all photo/logo columns across all tables
@@ -514,6 +1042,15 @@ export async function createApp() {
           if (!columnNames.includes('deleted_at')) {
             console.log(`[DB] Adding deleted_at to ${table.name}`);
             await pool.query(`ALTER TABLE ${table.name} ADD COLUMN deleted_at TIMESTAMP NULL`);
+          }
+          if (!columnNames.includes('password_hash')) {
+            await pool.query(`ALTER TABLE ${table.name} ADD COLUMN password_hash VARCHAR(255) NULL`);
+          }
+          if (!columnNames.includes('reset_otp')) {
+            await pool.query(`ALTER TABLE ${table.name} ADD COLUMN reset_otp VARCHAR(10) NULL`);
+          }
+          if (!columnNames.includes('reset_otp_expires')) {
+            await pool.query(`ALTER TABLE ${table.name} ADD COLUMN reset_otp_expires BIGINT NULL`);
           }
         }
         
@@ -558,7 +1095,7 @@ export async function createApp() {
             await pool.query(`UPDATE ${table.name} SET is_deleted = 0 WHERE is_deleted IS NULL`);
           }
         }
-        if (!columnNames.includes('sort_order') && !['md_beneficiaries', 'md_pincodes', 'md_admins', 'md_caregivers', 'md_caregiver_individual_profiles', 'md_caregiver_business_profiles', 'md_backups', 'md_smtp_settings'].includes(table.name)) {
+        if (!columnNames.includes('sort_order') && !['md_beneficiaries', 'md_pincodes', 'md_admins', 'md_caregivers', 'md_caregiver_individual_profiles', 'md_caregiver_business_profiles', 'md_backups', 'md_smtp_settings', 'md_email_templates'].includes(table.name)) {
           await pool.query(`ALTER TABLE ${table.name} ADD COLUMN sort_order INT DEFAULT 0`);
         }
         
@@ -949,12 +1486,28 @@ export async function createApp() {
         }
       }
 
-      // Populate default diagnostic types
+      // Merge duplicate legacy 'Radiology' type into 'Radiology & Medical Imaging'
+      const [radFull]: any = await pool.query("SELECT id FROM md_diagnostic_types WHERE name = 'Radiology & Medical Imaging' AND is_deleted = 0 LIMIT 1");
+      const [radDup]: any = await pool.query("SELECT id FROM md_diagnostic_types WHERE name = 'Radiology' AND is_deleted = 0 LIMIT 1");
+      if (radFull.length > 0 && radDup.length > 0) {
+        await pool.query("UPDATE md_diagnostic_services SET diagnostic_type_id = ? WHERE diagnostic_type_id = ?", [radFull[0].id, radDup[0].id]);
+        await pool.query("UPDATE md_diagnostic_types SET is_deleted = 1, deleted_at = NOW() WHERE id = ?", [radDup[0].id]);
+      }
+
+      // Populate default diagnostic types (idempotent; never re-creates soft-deleted types)
       const requiredDiagTypes = [
-        { name: 'Radiology', sort: 10 },
-        { name: 'Pathology', sort: 20 },
+        { name: 'Pathology', sort: 10 },
+        { name: 'Radiology & Medical Imaging', sort: 20 },
         { name: 'Cardiology', sort: 30 },
-        { name: 'Neurology', sort: 40 }
+        { name: 'Neurology', sort: 40 },
+        { name: 'Physiological & Organ-Specific Diagnostics', sort: 50 },
+        { name: 'Advanced Molecular & Genetic Diagnostics', sort: 60 },
+        { name: 'Microbiology & Infection Diagnostics', sort: 70 },
+        { name: 'Immunology & Serology', sort: 80 },
+        { name: 'Endocrine & Hormonal Diagnostics', sort: 90 },
+        { name: 'Gastrointestinal & Liver Diagnostics', sort: 100 },
+        { name: 'Renal & Urological Diagnostics', sort: 110 },
+        { name: 'Toxicology & Substance Testing', sort: 120 }
       ];
       for (const dt of requiredDiagTypes) {
         const [exists]: any = await pool.query("SELECT id FROM md_diagnostic_types WHERE name = ?", [dt.name]);
@@ -963,23 +1516,29 @@ export async function createApp() {
         }
       }
 
-      // Populate default diagnostic services
+      // Populate default diagnostic services grouped under their diagnostic types
       const requiredDiagServices = [
-        { name: 'MRI Scan', type: 'Radiology' },
-        { name: 'CT Scan', type: 'Radiology' },
-        { name: 'X-Ray', type: 'Radiology' },
-        { name: 'Blood Test', type: 'Pathology' },
-        { name: 'Biopsy', type: 'Pathology' },
-        { name: 'ECG', type: 'Cardiology' },
-        { name: 'Echo', type: 'Cardiology' },
-        { name: 'EEG', type: 'Neurology' }
+        { type: 'Radiology & Medical Imaging', names: ['MRI Scan', 'CT Scan', 'X-Ray', 'Ultrasound (Sonography)', 'Mammography', 'PET-CT Scan', 'DEXA Bone Densitometry', 'Color Doppler Study', 'CT Angiography', 'MR Angiography', 'Fluoroscopy', 'Hysterosalpingography (HSG)', 'Barium Swallow Study'] },
+        { type: 'Pathology', names: ['Blood Test', 'Biopsy', 'Complete Blood Count (CBC)', 'Urine Routine & Microscopy', 'Stool Routine Examination', 'Blood Culture', 'Histopathology', 'Cytology', 'Pap Smear', 'Coagulation Profile (PT/INR/APTT)', 'Bone Marrow Examination', 'ESR & CRP'] },
+        { type: 'Cardiology', names: ['ECG', 'Echo', 'Treadmill Stress Test (TMT)', 'Holter Monitoring (24-48 hrs)', 'Ambulatory Blood Pressure Monitoring', 'Echocardiography with Doppler'] },
+        { type: 'Neurology', names: ['EEG', 'Nerve Conduction Study (NCS)', 'Electromyography (EMG)', 'Visual Evoked Potential (VEP)', 'Brainstem Auditory Evoked Response (BAER)', 'Polysomnography (Sleep Study)', 'Video EEG Telemetry'] },
+        { type: 'Physiological & Organ-Specific Diagnostics', names: ['Pulmonary Function Test (PFT)', 'Spirometry', 'Audiometry', 'Tympanometry', 'Vision & Refraction Test', 'Uroflowmetry'] },
+        { type: 'Advanced Molecular & Genetic Diagnostics', names: ['RT-PCR (Viral Panel)', 'Genetic Karyotyping', 'BRCA 1/2 Mutation Analysis', 'NIPT (Non-Invasive Prenatal Testing)', 'Whole Exome Sequencing', 'Tumor Marker Panel', 'Newborn Screening'] },
+        { type: 'Microbiology & Infection Diagnostics', names: ['Culture & Sensitivity (Urine/Blood/Wound)', 'Widal Test', 'Dengue NS1 & IgG/IgM', 'Malaria Parasite Detection', 'Tuberculosis GeneXpert (CBNAAT)', 'AFB Smear & Culture', 'HIV 1/2 Screening (Rapid/ELISA)', 'Hepatitis B & C Screening', 'Fungal Culture', 'Mantoux Test'] },
+        { type: 'Immunology & Serology', names: ['RA Factor & Anti-CCP', 'ANA Panel', 'Allergy Panel (Specific IgE)', 'Antiphospholipid Antibody Panel', 'HLA Typing', 'Immunoglobulin Profile (IgG/IgA/IgM/IgE)'] },
+        { type: 'Endocrine & Hormonal Diagnostics', names: ['Thyroid Profile (T3/T4/TSH)', 'HbA1c', 'Fasting Insulin & HOMA-IR', 'Serum Cortisol (Morning)', 'Fertility Panel (LH/FSH/Prolactin)', 'Testosterone Panel', 'Vitamin D (25-OH)', 'Vitamin B12'] },
+        { type: 'Gastrointestinal & Liver Diagnostics', names: ['Liver Function Test (LFT)', 'Upper GI Endoscopy', 'Colonoscopy', 'H. Pylori Urea Breath Test', 'FibroScan (Liver Elastography)', 'Stool Occult Blood', 'ERCP', 'Serum Amylase & Lipase'] },
+        { type: 'Renal & Urological Diagnostics', names: ['Kidney Function Test (KFT/RFT)', 'Serum Electrolytes', '24-Hour Urine Protein', 'PSA (Prostate Specific Antigen)', 'Renal Doppler', 'Cystoscopy'] },
+        { type: 'Toxicology & Substance Testing', names: ['Drug of Abuse Panel (Urine)', 'Blood Alcohol Level', 'Heavy Metal Screening (Lead/Mercury/Arsenic)', 'Therapeutic Drug Monitoring', 'Nicotine (Cotinine) Test'] }
       ];
       for (const ds of requiredDiagServices) {
-        const [exists]: any = await pool.query("SELECT id FROM md_diagnostic_services WHERE name = ?", [ds.name]);
-        if (exists.length === 0) {
-          const [type]: any = await pool.query("SELECT id FROM md_diagnostic_types WHERE name = ?", [ds.type]);
-          if (type.length > 0) {
-            await pool.query("INSERT INTO md_diagnostic_services (name, diagnostic_type_id) VALUES (?, ?)", [ds.name, type[0].id]);
+        const [type]: any = await pool.query("SELECT id FROM md_diagnostic_types WHERE name = ? AND is_deleted = 0 LIMIT 1", [ds.type]);
+        if (type.length > 0) {
+          for (const svcName of ds.names) {
+            const [exists]: any = await pool.query("SELECT id FROM md_diagnostic_services WHERE name = ?", [svcName]);
+            if (exists.length === 0) {
+              await pool.query("INSERT INTO md_diagnostic_services (name, diagnostic_type_id) VALUES (?, ?)", [svcName, type[0].id]);
+            }
           }
         }
       }
@@ -1070,10 +1629,11 @@ export async function createApp() {
       try {
         const pool = getPool();
         const trashed = req.query.trashed === "true";
+        const includeInactive = req.query.includeInactive === "true";
         if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
         // Order by sort_order first, then name
         const [rows]: any = await pool.query(
-          `SELECT * FROM ${tableName} WHERE is_deleted = ? ORDER BY sort_order ASC, name ASC`,
+          `SELECT * FROM ${tableName} WHERE is_deleted = ?${(!trashed && !includeInactive) ? " AND is_active = 1" : ""} ORDER BY sort_order ASC, name ASC`,
           [trashed ? 1 : 0]
         );
         res.json({ status: "success", data: rows });
@@ -1083,7 +1643,7 @@ export async function createApp() {
     });
 
     app.post(`/api/${entityName}`, async (req, res) => {
-      const { name, description, icon } = req.body;
+      const { name, description, icon, bg_image, icon_image, keywords } = req.body;
       console.log(`POST /api/${entityName} - Name: ${name}`);
       try {
         const pool = getPool();
@@ -1106,6 +1666,21 @@ export async function createApp() {
           params.push(icon);
           placeholders.push("?");
         }
+        if (bg_image !== undefined) {
+          cols.push("bg_image");
+          params.push(bg_image ? processBase64Image(bg_image) : null);
+          placeholders.push("?");
+        }
+        if (icon_image !== undefined) {
+          cols.push("icon_image");
+          params.push(icon_image ? processBase64Image(icon_image) : null);
+          placeholders.push("?");
+        }
+        if (keywords !== undefined) {
+          cols.push("keywords");
+          params.push(keywords);
+          placeholders.push("?");
+        }
         
         const query = `INSERT INTO ${tableName} (${cols.join(", ")}) VALUES (${placeholders.join(", ")})`;
         const [result]: any = await pool.query(query, params);
@@ -1120,7 +1695,7 @@ export async function createApp() {
 
     app.put(`/api/${entityName}/:id`, async (req, res) => {
       const { id } = req.params;
-      const { name, is_active, sort_order, description, icon } = req.body;
+      const { name, is_active, sort_order, description, icon, bg_image, icon_image, keywords } = req.body;
       try {
         const pool = getPool();
         if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -1134,13 +1709,22 @@ export async function createApp() {
         if (sort_order !== undefined) { updates.push("sort_order = ?"); params.push(sort_order); }
         if (description !== undefined) { updates.push("description = ?"); params.push(description); }
         if (icon !== undefined) { updates.push("icon = ?"); params.push(icon); }
-        
+        if (bg_image !== undefined) { updates.push("bg_image = ?"); params.push(bg_image ? processBase64Image(bg_image) : null); }
+        if (icon_image !== undefined) { updates.push("icon_image = ?"); params.push(icon_image ? processBase64Image(icon_image) : null); }
+        if (keywords !== undefined) { updates.push("keywords = ?"); params.push(keywords); }
+
         if (updates.length === 0) return res.json({ status: "success", message: "No fields to update" });
-        
+
         query += updates.join(", ") + " WHERE id = ?";
         params.push(id);
-        
+
+        // Image replacement cleanup: remember the old files, drop them if replaced
+        const oldUploads = await snapshotUploadValues(pool, tableName, "id = ?", [id], ["bg_image", "icon_image"]);
+
         await pool.query(query, params);
+
+        deleteReplacedUploads(oldUploads, [bg_image, icon_image]);
+
         res.json({ status: "success" });
       } catch (error: any) {
         res.status(500).json({ status: "error", message: error.message });
@@ -1153,10 +1737,15 @@ export async function createApp() {
       try {
         const pool = getPool();
         if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-        if (force) {
-          await pool.query(`DELETE FROM ${tableName} WHERE id = ?`, [id]);
-        } else {
-          await pool.query(`UPDATE ${tableName} SET is_deleted = 1, deleted_at = NOW() WHERE id = ?`, [id]);
+        if (pool) {
+          if (force) {
+            // Permanent removal: purge attached image files too
+            const imgs = await snapshotUploadValues(pool, tableName, "id = ?", [id], ["bg_image", "icon_image"]);
+            await pool.query(`DELETE FROM ${tableName} WHERE id = ?`, [id]);
+            deleteUploadFiles(...imgs);
+          } else {
+            await pool.query(`UPDATE ${tableName} SET is_deleted = 1, deleted_at = NOW() WHERE id = ?`, [id]);
+          }
         }
         res.json({ status: "success" });
       } catch (error: any) {
@@ -1171,6 +1760,58 @@ export async function createApp() {
         if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
         await pool.query(`UPDATE ${tableName} SET is_deleted = 0, deleted_at = NULL WHERE id = ?`, [id]);
         res.json({ status: "success" });
+      } catch (error: any) {
+        res.status(500).json({ status: "error", message: error.message });
+      }
+    });
+
+    // Bulk Import endpoint (name-based master data import)
+    app.post(`/api/${entityName}/bulk`, async (req, res) => {
+      const { items } = req.body;
+      if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ status: "error", message: "Invalid payload: items (array) is required" });
+      }
+      try {
+        const pool = getPool();
+        if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+        // Only some master tables have a description column
+        const [descCol]: any = await pool.query(`SHOW COLUMNS FROM ${tableName} LIKE 'description'`);
+        const hasDescription = descCol.length > 0;
+
+        const [maxRow]: any = await pool.query(`SELECT MAX(sort_order) as maxOrder FROM ${tableName}`);
+        let currentOrder = (maxRow[0]?.maxOrder || 0);
+
+        const connection = await pool.getConnection();
+        await connection.beginTransaction();
+        try {
+          let inserted = 0;
+          for (const entry of items) {
+            const name = typeof entry === "string" ? entry : entry?.name;
+            const description = typeof entry === "object" && entry !== null ? entry?.description : undefined;
+            if (!name || typeof name !== "string" || !name.trim()) continue;
+            currentOrder += 10;
+            if (hasDescription) {
+              await connection.query(
+                `INSERT INTO ${tableName} (name, description, is_active, sort_order) VALUES (?, ?, 1, ?)`,
+                [name.trim(), description || null, currentOrder]
+              );
+            } else {
+              await connection.query(
+                `INSERT INTO ${tableName} (name, is_active, sort_order) VALUES (?, 1, ?)`,
+                [name.trim(), currentOrder]
+              );
+            }
+            inserted++;
+          }
+          await connection.commit();
+          res.json({ status: "success", count: inserted });
+        } catch (err: any) {
+          await connection.rollback();
+          throw err;
+        } finally {
+          connection.release();
+        }
       } catch (error: any) {
         res.status(500).json({ status: "error", message: error.message });
       }
@@ -1217,12 +1858,16 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const includeInactive = req.query.includeInactive === "true";
+      const trashed = req.query.trashed === "true";
       const [rows]: any = await pool.query(`
         SELECT s.*, t.name as type_name 
         FROM md_specialities s
         LEFT JOIN md_speciality_types t ON s.speciality_type_id = t.id
+        WHERE s.is_deleted = ?
+          ${(!trashed && !includeInactive) ? "AND s.is_active = 1 AND (t.id IS NULL OR (t.is_deleted = 0 AND t.is_active = 1))" : ""}
         ORDER BY s.sort_order ASC, s.name ASC
-      `);
+      `, [trashed ? 1 : 0]);
       res.json({ status: "success", data: rows });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
@@ -1230,15 +1875,15 @@ export async function createApp() {
   });
 
   app.post("/api/specialities", async (req, res) => {
-    const { name, type_id } = req.body;
+    const { name, type_id, keywords } = req.body;
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
       const [maxRow]: any = await pool.query(`SELECT MAX(sort_order) as maxOrder FROM md_specialities`);
       const nextOrder = (maxRow[0]?.maxOrder || 0) + 10;
       const [result]: any = await pool.query(
-        `INSERT INTO md_specialities (name, speciality_type_id, is_active, sort_order) VALUES (?, ?, 1, ?)`, 
-        [name, type_id, nextOrder]
+        `INSERT INTO md_specialities (name, speciality_type_id, is_active, sort_order, keywords) VALUES (?, ?, 1, ?, ?)`,
+        [name, type_id, nextOrder, keywords ?? null]
       );
       res.json({ status: "success", id: result.insertId });
     } catch (error: any) {
@@ -1287,7 +1932,7 @@ export async function createApp() {
 
   app.put("/api/specialities/:id", async (req, res) => {
     const { id } = req.params;
-    const { name, type_id, is_active, sort_order } = req.body;
+    const { name, type_id, is_active, sort_order, keywords } = req.body;
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -1300,11 +1945,12 @@ export async function createApp() {
       if (type_id !== undefined) { updates.push("speciality_type_id = ?"); params.push(type_id); }
       if (is_active !== undefined) { updates.push("is_active = ?"); params.push(is_active); }
       if (sort_order !== undefined) { updates.push("sort_order = ?"); params.push(sort_order); }
-      
+      if (keywords !== undefined) { updates.push("keywords = ?"); params.push(keywords); }
+
       if (updates.length === 0) return res.json({ status: "success" });
       query += updates.join(", ") + " WHERE id = ?";
       params.push(id);
-      
+
       await pool.query(query, params);
       res.json({ status: "success" });
     } catch (error: any) {
@@ -1345,12 +1991,16 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const includeInactive = req.query.includeInactive === "true";
+      const trashed = req.query.trashed === "true";
       const [rows]: any = await pool.query(`
         SELECT s.*, t.name as type_name 
         FROM md_diagnostic_services s
         LEFT JOIN md_diagnostic_types t ON s.diagnostic_type_id = t.id
+        WHERE s.is_deleted = ?
+          ${(!trashed && !includeInactive) ? "AND s.is_active = 1 AND (t.id IS NULL OR (t.is_deleted = 0 AND t.is_active = 1))" : ""}
         ORDER BY s.sort_order ASC, s.name ASC
-      `);
+      `, [trashed ? 1 : 0]);
       res.json({ status: "success", data: rows });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
@@ -1358,7 +2008,7 @@ export async function createApp() {
   });
 
   app.post("/api/diagnostic-services", async (req, res) => {
-    const { name, type_id } = req.body;
+    const { name, type_id, keywords } = req.body;
     console.log(`POST /api/diagnostic-services - Name: ${name}, TypeID: ${type_id}`);
     try {
       const pool = getPool();
@@ -1366,8 +2016,8 @@ export async function createApp() {
       const [maxRow]: any = await pool.query(`SELECT MAX(sort_order) as maxOrder FROM md_diagnostic_services`);
       const nextOrder = (maxRow[0]?.maxOrder || 0) + 10;
       const [result]: any = await pool.query(
-        `INSERT INTO md_diagnostic_services (name, diagnostic_type_id, is_active, sort_order) VALUES (?, ?, 1, ?)`, 
-        [name, type_id, nextOrder]
+        `INSERT INTO md_diagnostic_services (name, diagnostic_type_id, is_active, sort_order, keywords) VALUES (?, ?, 1, ?, ?)`,
+        [name, type_id, nextOrder, keywords ?? null]
       );
       console.log(`Successfully created diagnostic service with ID: ${result.insertId}`);
       res.json({ status: "success", id: result.insertId });
@@ -1417,7 +2067,7 @@ export async function createApp() {
 
   app.put("/api/diagnostic-services/:id", async (req, res) => {
     const { id } = req.params;
-    const { name, type_id, is_active, sort_order } = req.body;
+    const { name, type_id, is_active, sort_order, keywords } = req.body;
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -1430,6 +2080,7 @@ export async function createApp() {
       if (type_id !== undefined) { updates.push("diagnostic_type_id = ?"); params.push(type_id); }
       if (is_active !== undefined) { updates.push("is_active = ?"); params.push(is_active); }
       if (sort_order !== undefined) { updates.push("sort_order = ?"); params.push(sort_order); }
+      if (keywords !== undefined) { updates.push("keywords = ?"); params.push(keywords); }
       
       if (updates.length === 0) return res.json({ status: "success" });
       query += updates.join(", ") + " WHERE id = ?";
@@ -1486,7 +2137,7 @@ export async function createApp() {
         WHERE b.is_deleted = ?
         ORDER BY b.id DESC
       `, [showTrashed ? 1 : 0]);
-      res.json({ status: "success", data: rows });
+      res.json({ status: "success", data: rows.map(stripSensitive) });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
     }
@@ -1498,7 +2149,7 @@ export async function createApp() {
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
       const [rows]: any = await pool.query("SELECT * FROM md_beneficiaries WHERE mobile = ?", [req.params.mobile]);
       if (rows.length > 0) {
-        res.json({ status: "success", data: rows[0] });
+        res.json({ status: "success", data: stripSensitive(rows[0]) });
       } else {
         res.status(404).json({ status: "error", message: "Beneficiary not found" });
       }
@@ -1546,7 +2197,7 @@ export async function createApp() {
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
       const [rows]: any = await pool.query("SELECT * FROM md_beneficiaries WHERE id = ?", [req.params.id]);
       if (rows.length > 0) {
-        res.json({ status: "success", data: rows[0] });
+        res.json({ status: "success", data: stripSensitive(rows[0]) });
       } else {
         res.status(404).json({ status: "error", message: "Beneficiary not found" });
       }
@@ -1633,7 +2284,9 @@ export async function createApp() {
       }
 
       if (fields.length === 0) return res.json({ status: "success", message: "No fields to update" });
-      
+
+      // Remember the current photo so a replaced/removed one can be purged
+      const oldUploads = await snapshotUploadValues(pool, "md_beneficiaries", "id = ?", [id], ["profile_photo"]);
       // Notify Admin if verified user changes profile
       try {
         const [existingRows]: any = await pool.query("SELECT is_verified, first_name, last_name FROM md_beneficiaries WHERE id = ?", [id]);
@@ -1653,6 +2306,10 @@ export async function createApp() {
         `UPDATE md_beneficiaries SET ${fields.join(", ")} WHERE id = ?`,
         values
       );
+
+      // Purge the previous photo if it was replaced or removed
+      deleteReplacedUploads(oldUploads, [body.profile_photo]);
+
       res.json({ status: "success", message: "Profile updated" });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
@@ -1709,8 +2366,10 @@ export async function createApp() {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
       // Here usually we check if the user is a superadmin. Assuming admin panel sends a token that implies admin status.
+      const imgs = await snapshotUploadValues(pool, "md_beneficiaries", "id = ?", [id], ["profile_photo"]);
       const [result]: any = await pool.query(`DELETE FROM md_beneficiaries WHERE id = ?`, [id]);
       if (result.affectedRows > 0) {
+        deleteUploadFiles(...imgs);
         res.json({ status: "success", message: "Beneficiary record permanently purged" });
       } else {
         res.status(404).json({ status: "error", message: "Record not found" });
@@ -1748,14 +2407,28 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      // Doctors are Individual Caregivers
+      // Only Individual Caregivers whose profession is Doctor are associatable to hospitals
       const [rows] = await pool.query(`
-        SELECT 
-          c.id, ip.first_name, ip.last_name, ct.name as type_name
+        SELECT
+          c.id,
+          sal.name as salutation_name,
+          ip.first_name,
+          ip.last_name,
+          ip.profile_photo,
+          ip.profession,
+          ct.name as type_name,
+          GROUP_CONCAT(DISTINCT s.name SEPARATOR ', ') AS specializations
         FROM md_caregivers c
         JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id
         JOIN md_caregiver_individual_profiles ip ON c.id = ip.caregiver_id
+        LEFT JOIN md_salutations sal ON ip.salutation_id = sal.id
+        LEFT JOIN md_caregiver_specialities cs ON cs.caregiver_id = c.id
+        LEFT JOIN md_specialities s ON cs.speciality_id = s.id
         WHERE ct.name = 'Individual Caregiver'
+          AND c.is_active = 1
+          AND c.is_deleted = 0
+          AND LOWER(TRIM(COALESCE(ip.profession, ''))) = 'doctor'
+        GROUP BY c.id, sal.name, ip.first_name, ip.last_name, ip.profile_photo, ip.profession, ct.name
         ORDER BY ip.first_name ASC
       `);
       res.json({ status: "success", data: rows });
@@ -1764,10 +2437,93 @@ export async function createApp() {
     }
   });
   
+  // Shared helpers for public directory responses
+  const parseJsonOrCsv = (raw: any): any[] => {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+      return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+  };
+
+  // Tolerant time-slot parsing: JSON array of {start,end} objects, JSON array of
+  // "09:00-18:00" strings, a single plain "09:00-18:00" string, or CSV of slots.
+  const parseTimeSlotsTolerant = (raw: any): any[] => {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw !== 'string') return [];
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : [parsed];
+      } catch { /* fall through */ }
+    }
+    return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+  };
+
+  // Human-readable schedule classification for cards; never exposes times
+  // ("24/7", "Weekdays", "Only Weekends", "Weekly Once", "Weekly N Days").
+  const buildAvailabilitySummary = (avails: any[]): string => {
+    if (avails.some((a: any) => a.is_24_7)) return '24/7';
+    const daySet = new Set(
+      avails.flatMap((a: any) => parseJsonOrCsv(a.weekdays).map((d: any) => String(d).trim().slice(0, 3).toLowerCase()).filter(Boolean))
+    );
+    const n = daySet.size;
+    if (n === 0) return 'By Appointment';
+    const has = (d: string) => daySet.has(d);
+    const weekdays = ['mon', 'tue', 'wed', 'thu', 'fri'];
+    if (n === 5 && weekdays.every(has)) return 'Weekdays';
+    if (n === 2 && has('sat') && has('sun')) return 'Only Weekends';
+    if (n === 1) return 'Weekly Once';
+    if (n === 7) return 'Open All Week';
+    return `Weekly ${n} Days`;
+  };
+
+  // Map of caregiver_id -> avg rating / count (admin-approved ratings only)
+  const buildRatingMap = async (pool: any): Promise<Map<number, { avg_rating: number; rating_count: number }>> => {
+    const [ratingRows]: any = await pool.query(
+      "SELECT caregiver_id, ROUND(AVG(rating), 1) as avg_rating, COUNT(*) as rating_count FROM md_caregiver_ratings WHERE is_approved = 1 GROUP BY caregiver_id"
+    );
+    const ratingMap = new Map<number, { avg_rating: number; rating_count: number }>();
+    ratingRows.forEach((rr: any) => {
+      ratingMap.set(Number(rr.caregiver_id), {
+        avg_rating: Number(rr.avg_rating || 0),
+        rating_count: Number(rr.rating_count || 0)
+      });
+    });
+    return ratingMap;
+  };
+
+  // Map of caregiver_id -> availability rows
+  const buildAvailabilityMap = async (pool: any): Promise<Map<number, any[]>> => {
+    const [availRows]: any = await pool.query(
+      "SELECT caregiver_id, weekdays, time_slots, is_24_7 FROM md_caregiver_availability"
+    );
+    const availMap = new Map<number, any[]>();
+    availRows.forEach((ar: any) => {
+      const cid = Number(ar.caregiver_id);
+      if (!availMap.has(cid)) availMap.set(cid, []);
+      availMap.get(cid)!.push(ar);
+    });
+    return availMap;
+  };
+
   // List Caregivers
   app.get("/api/caregivers", async (req, res) => {
-    const { pincode, city, district, address, lat, lng, trashed } = req.query;
+    const { pincode, city, district, address, lat, lng, trashed, includeInactive } = req.query;
     const showTrashed = trashed === 'true';
+    const allowInactive = includeInactive === 'true';
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -1776,14 +2532,16 @@ export async function createApp() {
         SELECT 
           c.*, 
           ct.name as type_name, ct.icon as type_icon,
-          ip.first_name, ip.last_name, ip.email as individual_email, ip.whatsapp, ip.profile_photo, ip.profession,
+          ip.first_name, ip.last_name, ip.email as individual_email, ip.whatsapp, ip.profile_photo, ip.profession, ip.experience_years,
           sal.name as salutation_name,
           bp.business_name, bp.email as business_email, bp.logo as business_logo,
           dp.business_name as diagnostic_business_name, dp.banner_photo as diagnostic_banner,
           hp.business_name as hospital_business_name, hp.banner_photo as hospital_banner,
           dsp.business_name as drugstore_business_name, dsp.banner_photo as drugstore_banner,
           ap.business_name as ambulance_business_name, ap.banner_photo as ambulance_banner,
-          mp.business_name as mortuary_business_name, mp.banner_photo as mortuary_banner
+          mp.business_name as mortuary_business_name, mp.banner_photo as mortuary_banner,
+          (SELECT GROUP_CONCAT(DISTINCT s2.name SEPARATOR ', ') FROM md_caregiver_specialities cs2 JOIN md_specialities s2 ON cs2.speciality_id = s2.id WHERE cs2.caregiver_id = c.id) AS specializations,
+          (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services
           ${lat && lng ? `, MIN(6371 * acos(
             cos(radians(${parseFloat(lat as string)})) * cos(radians(IFNULL(cl.latitude, ${parseFloat(lat as string)}))) * 
             cos(radians(IFNULL(cl.longitude, ${parseFloat(lng as string)})) - radians(${parseFloat(lng as string)})) + 
@@ -1803,6 +2561,11 @@ export async function createApp() {
       
       const params: any[] = [showTrashed ? 1 : 0];
       const conditions = ["c.is_deleted = ?"];
+      if (!showTrashed && !allowInactive) {
+        conditions.push("c.is_active = 1");
+        conditions.push("ct.is_active = 1");
+        conditions.push("ct.is_deleted = 0");
+      }
 
       if (lat && lng) {
         query += ` LEFT JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id `;
@@ -1835,15 +2598,38 @@ export async function createApp() {
       }
       
       const [rows]: any = await pool.query(query, params);
-      
-      const formatted = rows.map((r: any) => ({
-        ...r,
-        display_name: r.hospital_business_name || r.drugstore_business_name || r.ambulance_business_name || r.mortuary_business_name || r.diagnostic_business_name || r.business_name || `${r.first_name || ''} ${r.last_name || ''}`.trim(),
-        display_email: r.business_email || r.individual_email,
-        display_image: r.hospital_banner || r.drugstore_banner || r.ambulance_banner || r.mortuary_banner || r.diagnostic_banner || r.business_logo || r.profile_photo
-      }));
-      
-      res.json({ status: "success", data: formatted });
+      const ratingMap = await buildRatingMap(pool);
+      const availMap = await buildAvailabilityMap(pool);
+
+      const formatted = rows.map((r: any) => {
+        const clean = stripSensitive(r);
+        const ratings = ratingMap.get(Number(r.id)) || { avg_rating: 0, rating_count: 0 };
+        const avails = availMap.get(Number(r.id)) || [];
+        const availability_summary = buildAvailabilitySummary(avails);
+        return {
+          ...clean,
+          avg_rating: ratings.avg_rating,
+          rating_count: ratings.rating_count,
+          availability_summary,
+          schedules: avails,
+          display_name: r.hospital_business_name || r.drugstore_business_name || r.ambulance_business_name || r.mortuary_business_name || r.diagnostic_business_name || r.business_name || `${r.salutation_name || ''} ${r.first_name || ''} ${r.last_name || ''}`.trim(),
+          display_email: r.business_email || r.individual_email,
+          // Separate picture slots: businesses showcase their banner,
+          // individuals their profile photo.
+          display_photo: r.profile_photo,
+          display_banner: r.hospital_banner || r.drugstore_banner || r.ambulance_banner || r.mortuary_banner || r.diagnostic_banner || r.business_logo,
+          display_image: r.profile_photo || r.business_logo || r.hospital_banner || r.drugstore_banner || r.ambulance_banner || r.mortuary_banner || r.diagnostic_banner
+        };
+      });
+
+      // Optional pagination (used by directory screens; default returns all)
+      const limit = parseInt(String((req.query as any).limit || ''), 10);
+      const offset = parseInt(String((req.query as any).offset || ''), 10);
+      const paged = Number.isFinite(limit) && limit > 0
+        ? formatted.slice(Number.isFinite(offset) && offset > 0 ? offset : 0, (Number.isFinite(offset) && offset > 0 ? offset : 0) + limit)
+        : formatted;
+
+      res.json({ status: "success", data: paged, total: formatted.length });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
     }
@@ -1851,36 +2637,58 @@ export async function createApp() {
 
   app.get("/api/beneficiary/categories-near-me", async (req, res) => {
     const { pincode, city, district, lat, lng } = req.query;
-    if (!pincode && !city && !district && !(lat && lng)) return res.status(400).json({ status: "error", message: "Location param is required" });
 
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
-      let locationCondition = "cl.pincode = ?";
-      let param = pincode;
-
-      if (lat && lng) {
-        // If we have precise geo coords, we count caregivers in proximity (e.g. within 50 km)
+      if (!pincode && !city && !district && !(lat && lng)) {
         const [rows]: any = await pool.query(`
           SELECT 
             ct.id, 
             ct.name, 
             ct.icon,
-            COUNT(DISTINCT CASE WHEN (6371 * acos(
-              cos(radians(${parseFloat(lat as string)})) * cos(radians(cl.latitude)) * 
-              cos(radians(cl.longitude) - radians(${parseFloat(lng as string)})) + 
-              sin(radians(${parseFloat(lat as string)})) * sin(radians(cl.latitude))
-            )) <= 50 THEN c.id END) as nearby_count
+            ct.bg_image,
+            ct.icon_image,
+            COUNT(DISTINCT c.id) as nearby_count,
+            COUNT(DISTINCT c.id) as total_count
           FROM md_caregiver_types ct
-          LEFT JOIN md_caregivers c ON ct.id = c.caregiver_type_id AND c.is_active = 1
-          LEFT JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id AND cl.latitude IS NOT NULL AND cl.longitude IS NOT NULL
+          LEFT JOIN md_caregivers c ON ct.id = c.caregiver_type_id AND c.is_active = 1 AND c.is_deleted = 0
+          WHERE ct.is_active = 1 AND ct.is_deleted = 0
           GROUP BY ct.id
           ORDER BY ct.sort_order ASC, ct.name ASC
         `);
         return res.json({ status: "success", data: rows });
       }
 
+      if (lat && lng) {
+        const latNum = parseFloat(lat as string);
+        const lngNum = parseFloat(lng as string);
+        const [rows]: any = await pool.query(`
+          SELECT 
+            ct.id, 
+            ct.name, 
+            ct.icon,
+            ct.bg_image,
+            ct.icon_image,
+            COUNT(DISTINCT CASE WHEN cl.latitude IS NOT NULL AND cl.longitude IS NOT NULL AND (6371 * acos(
+              LEAST(1, GREATEST(-1, cos(radians(?)) * cos(radians(cl.latitude)) *
+              cos(radians(cl.longitude) - radians(?)) +
+              sin(radians(?)) * sin(radians(cl.latitude))))
+            )) <= 50 THEN c.id END) as nearby_count,
+            COUNT(DISTINCT c.id) as total_count
+          FROM md_caregiver_types ct
+          LEFT JOIN md_caregivers c ON ct.id = c.caregiver_type_id AND c.is_active = 1 AND c.is_deleted = 0
+          LEFT JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id
+          WHERE ct.is_active = 1 AND ct.is_deleted = 0
+          GROUP BY ct.id
+          ORDER BY ct.sort_order ASC, ct.name ASC
+        `, [latNum, lngNum, latNum]);
+        return res.json({ status: "success", data: rows });
+      }
+
+      let locationCondition = "cl.pincode = ?";
+      let param = pincode;
       if (city) {
         locationCondition = "LOWER(cl.city) = LOWER(?)";
         param = city;
@@ -1894,15 +2702,608 @@ export async function createApp() {
           ct.id, 
           ct.name, 
           ct.icon,
-          COUNT(DISTINCT CASE WHEN ${locationCondition} THEN c.id END) as nearby_count
+          ct.bg_image,
+          ct.icon_image,
+          COUNT(DISTINCT CASE WHEN ${locationCondition} THEN c.id END) as nearby_count,
+          COUNT(DISTINCT c.id) as total_count
         FROM md_caregiver_types ct
-        LEFT JOIN md_caregivers c ON ct.id = c.caregiver_type_id AND c.is_active = 1
+        LEFT JOIN md_caregivers c ON ct.id = c.caregiver_type_id AND c.is_active = 1 AND c.is_deleted = 0
         LEFT JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id
+        WHERE ct.is_active = 1 AND ct.is_deleted = 0
         GROUP BY ct.id
         ORDER BY ct.sort_order ASC, ct.name ASC
       `, [param]);
 
       res.json({ status: "success", data: rows });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Caregiver Star Ratings & Reviews
+  // Eligibility: a beneficiary may rate a caregiver only after contacting them —
+  // a confirmed booking or a logged phone call / WhatsApp booking event.
+  const hasContactedCaregiver = async (pool: any, caregiverId: any, beneficiaryId: any): Promise<boolean> => {
+    const [bookings]: any = await pool.query(
+      "SELECT COUNT(*) AS n FROM md_bookings WHERE caregiver_id = ? AND beneficiary_id = ? AND status = 'confirmed'",
+      [caregiverId, beneficiaryId]
+    );
+    if (Number(bookings[0]?.n) > 0) return true;
+    const [events]: any = await pool.query(
+      "SELECT COUNT(*) AS n FROM md_caregiver_contact_events WHERE caregiver_id = ? AND beneficiary_id = ? AND event_type IN ('phone_call', 'whatsapp_chat', 'whatsapp_booking')",
+      [caregiverId, beneficiaryId]
+    );
+    return Number(events[0]?.n) > 0;
+  };
+
+  // A caregiver must never be able to rate their own profile. Ownership is
+  // detected by matching mobile numbers between the beneficiary and the
+  // caregiver account (accounts are mobile-keyed in this system).
+  const isOwnProfile = async (pool: any, caregiverId: any, beneficiaryId: any): Promise<boolean> => {
+    try {
+      const digits = (v: any) => String(v || '').replace(/\D/g, '').slice(-10);
+      const [rows]: any = await pool.query(
+        `SELECT
+           (SELECT mobile FROM md_beneficiaries WHERE id = ?) AS ben_mobile,
+           (SELECT mobile FROM md_caregivers WHERE id = ?) AS cg_mobile`,
+        [beneficiaryId, caregiverId]
+      );
+      const ben = digits(rows[0]?.ben_mobile);
+      const cg = digits(rows[0]?.cg_mobile);
+      return Boolean(ben && cg && ben === cg);
+    } catch {
+      return false;
+    }
+  };
+
+  app.get("/api/caregivers/:id/ratings", async (req, res) => {
+    const { id } = req.params;
+    const { beneficiary_id } = req.query;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      // Only admin-approved ratings are public
+      const [summaryRows]: any = await pool.query(
+        "SELECT ROUND(AVG(rating), 1) as avg_rating, COUNT(*) as total_ratings FROM md_caregiver_ratings WHERE caregiver_id = ? AND is_approved = 1",
+        [id]
+      );
+      const [reviews]: any = await pool.query(
+        `SELECT r.id, r.rating, r.review, r.updated_at, r.beneficiary_id, r.is_approved,
+                CONCAT(COALESCE(b.first_name, ''), ' ', COALESCE(b.last_name, '')) as beneficiary_name
+         FROM md_caregiver_ratings r
+         LEFT JOIN md_beneficiaries b ON r.beneficiary_id = b.id
+         WHERE r.caregiver_id = ? AND r.is_approved = 1
+         ORDER BY r.updated_at DESC
+         LIMIT 25`,
+        [id]
+      );
+      let userRating: any = null;
+      let canRate = false;
+      let isSelf = false;
+      if (beneficiary_id) {
+        const [own]: any = await pool.query(
+          "SELECT rating, review, is_approved FROM md_caregiver_ratings WHERE caregiver_id = ? AND beneficiary_id = ?",
+          [id, beneficiary_id]
+        );
+        if (own.length > 0) userRating = { rating: own[0].rating, review: own[0].review, is_approved: Number(own[0].is_approved) === 1 };
+        const contacted = await hasContactedCaregiver(pool, id, beneficiary_id);
+        isSelf = await isOwnProfile(pool, id, beneficiary_id);
+        canRate = contacted && !isSelf;
+      }
+
+      res.json({
+        status: "success",
+        data: {
+          avg_rating: Number(summaryRows[0]?.avg_rating || 0),
+          total_ratings: Number(summaryRows[0]?.total_ratings || 0),
+          user_rating: userRating,
+          can_rate: canRate,
+          is_self: isSelf,
+          reviews
+        }
+      });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.post("/api/caregivers/:id/ratings", async (req, res) => {
+    const { id } = req.params;
+    const { beneficiary_id, rating, review } = req.body;
+    const numericRating = Number(rating);
+    if (!beneficiary_id || !numericRating || numericRating < 1 || numericRating > 5) {
+      return res.status(400).json({ status: "error", message: "Beneficiary ID and a 1–5 star rating are required." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      // Only beneficiaries who already called / WhatsApp'd / booked this caregiver may rate
+      const eligible = await hasContactedCaregiver(pool, id, beneficiary_id);
+      if (!eligible) {
+        return res.status(403).json({
+          status: "error",
+          eligible: false,
+          message: "Only users who have called or booked this caregiver can give a rating."
+        });
+      }
+
+      // Caregivers can never rate their own profile
+      if (await isOwnProfile(pool, id, beneficiary_id)) {
+        return res.status(403).json({
+          status: "error",
+          eligible: false,
+          message: "You cannot rate your own profile."
+        });
+      }
+
+      // New / edited ratings always go back to the admin approval queue
+      await pool.query(
+        `INSERT INTO md_caregiver_ratings (caregiver_id, beneficiary_id, rating, review, is_approved)
+         VALUES (?, ?, ?, ?, 0)
+         ON DUPLICATE KEY UPDATE rating = VALUES(rating), review = VALUES(review), is_approved = 0, approved_at = NULL, approved_by = NULL`,
+        [id, beneficiary_id, numericRating, review || null]
+      );
+
+      const [summaryRows]: any = await pool.query(
+        "SELECT ROUND(AVG(rating), 1) as avg_rating, COUNT(*) as total_ratings FROM md_caregiver_ratings WHERE caregiver_id = ? AND is_approved = 1",
+        [id]
+      );
+      res.json({
+        status: "success",
+        data: {
+          avg_rating: Number(summaryRows[0]?.avg_rating || 0),
+          total_ratings: Number(summaryRows[0]?.total_ratings || 0),
+          pending_approval: true
+        }
+      });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Schedule Bookings
+  app.post("/api/bookings", async (req, res) => {
+    const { caregiver_id, beneficiary_id, beneficiary_name, beneficiary_mobile, booking_day, booking_date, time_slot, notes } = req.body;
+    if (!caregiver_id || !booking_day || !time_slot) {
+      return res.status(400).json({ status: "error", message: "Caregiver, day, and time slot are required." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      const [result]: any = await pool.query(
+        `INSERT INTO md_bookings (caregiver_id, beneficiary_id, beneficiary_name, beneficiary_mobile, booking_day, booking_date, time_slot, notes, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')`,
+        [caregiver_id, beneficiary_id || null, beneficiary_name || null, beneficiary_mobile || null, booking_day, booking_date || null, time_slot, notes || null]
+      );
+
+      // Return the full booking plus caregiver contact details so the client
+      // can render a self-contained confirmation screen.
+      const [rows]: any = await pool.query(
+        `SELECT b.*, c.mobile AS caregiver_mobile, c.is_verified AS caregiver_verified,
+                COALESCE(NULLIF(TRIM(CONCAT(IFNULL(ip.first_name,''),' ',IFNULL(ip.last_name,''))), ''), bp.business_name) AS caregiver_name,
+                ip.whatsapp AS caregiver_whatsapp
+         FROM md_bookings b
+         LEFT JOIN md_caregivers c ON c.id = b.caregiver_id
+         LEFT JOIN md_caregiver_individual_profiles ip ON ip.caregiver_id = c.id
+         LEFT JOIN md_caregiver_business_profiles bp ON bp.caregiver_id = c.id
+         WHERE b.id = ?`,
+        [result.insertId]
+      );
+      res.json({ status: "success", id: result.insertId, data: rows[0] || null, message: "Appointment slot booked." });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Public analytics logging: the profile page and list views report every
+  // impression, page view, map click, booking click, WhatsApp send and call dial.
+  const clientIp = (req: express.Request): string => {
+    const fwd = req.headers['x-forwarded-for'];
+    const ip = Array.isArray(fwd) ? fwd[0] : String(fwd || '').split(',')[0].trim();
+    return (ip || req.socket?.remoteAddress || '').slice(0, 45) || null;
+  };
+
+  const insertEvent = async (pool: any, ev: any, req: express.Request) => {
+    await pool.query(
+      `INSERT INTO md_caregiver_contact_events (caregiver_id, beneficiary_id, location_id, booking_id, event_type, phone_number, ip_address, device_info)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        ev.caregiver_id,
+        ev.beneficiary_id ? Number(ev.beneficiary_id) : null,
+        ev.location_id ? Number(ev.location_id) : null,
+        ev.booking_id ? Number(ev.booking_id) : null,
+        ev.event_type,
+        ev.phone_number ? String(ev.phone_number).replace(/\D/g, '').slice(0, 25) || null : null,
+        clientIp(req),
+        String(req.headers['user-agent'] || '').slice(0, 500) || null,
+      ]
+    );
+  };
+
+  const EVENT_TYPES = ['whatsapp_booking', 'whatsapp_chat', 'phone_call', 'page_view', 'map_click', 'booking_click', 'impression'];
+
+  // Batch endpoint — used mainly for list-view card impressions
+  app.post("/api/analytics/events", async (req, res) => {
+    const events: any[] = Array.isArray(req.body?.events) ? req.body.events : [];
+    if (events.length === 0 || events.length > 100) {
+      return res.status(400).json({ status: "error", message: "events[] (1-100 items) is required." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      let inserted = 0;
+      for (const ev of events) {
+        if (!ev?.caregiver_id || !EVENT_TYPES.includes(ev.event_type)) continue;
+        await insertEvent(pool, ev, req);
+        inserted++;
+      }
+      res.json({ status: "success", inserted });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.post("/api/caregivers/:id/contact-event", async (req, res) => {
+    const caregiverId = Number(req.params.id);
+    const { event_type, location_id, booking_id, beneficiary_id, phone_number } = req.body || {};
+    if (!caregiverId || !EVENT_TYPES.includes(event_type)) {
+      return res.status(400).json({ status: "error", message: "Valid caregiver id and event_type are required." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      await insertEvent(pool, { caregiver_id: caregiverId, event_type, location_id, booking_id, beneficiary_id, phone_number }, req);
+      res.json({ status: "success" });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Admin-only: contact engagement analytics per caregiver.
+  app.get("/api/admin/contact-analytics", requireAdmin, async (req, res) => {
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      const [totals]: any = await pool.query(`
+        SELECT
+          ce.caregiver_id,
+          COALESCE(NULLIF(TRIM(CONCAT(IFNULL(s.name,''),' ',IFNULL(ip.first_name,''),' ',IFNULL(ip.last_name,''))), ''), bp.business_name, ct.name) AS caregiver_name,
+          ct.name AS caregiver_type,
+          c.is_active,
+          SUM(ce.event_type = 'impression') AS impressions,
+          SUM(ce.event_type = 'page_view') AS page_views,
+          SUM(ce.event_type = 'map_click') AS map_clicks,
+          SUM(ce.event_type = 'booking_click') AS booking_clicks,
+          SUM(ce.event_type = 'whatsapp_booking') AS whatsapp_bookings,
+          SUM(ce.event_type = 'whatsapp_chat') AS whatsapp_chats,
+          SUM(ce.event_type = 'phone_call') AS phone_calls,
+          (SELECT COUNT(*) FROM md_bookings bk WHERE bk.caregiver_id = ce.caregiver_id AND bk.status = 'confirmed') AS booking_requests,
+          (SELECT COUNT(DISTINCT bk.beneficiary_id) FROM md_bookings bk WHERE bk.caregiver_id = ce.caregiver_id AND bk.status = 'confirmed' AND bk.beneficiary_id IS NOT NULL) AS users_booked,
+          (SELECT COUNT(DISTINCT ce2.beneficiary_id) FROM md_caregiver_contact_events ce2 WHERE ce2.caregiver_id = ce.caregiver_id AND ce2.event_type = 'page_view' AND ce2.beneficiary_id IS NOT NULL) AS users_viewed,
+          COUNT(*) AS total_events,
+          MIN(ce.created_at) AS first_event_at,
+          MAX(ce.created_at) AS last_event_at
+        FROM md_caregiver_contact_events ce
+        LEFT JOIN md_caregivers c ON c.id = ce.caregiver_id
+        LEFT JOIN md_caregiver_types ct ON ct.id = c.caregiver_type_id
+        LEFT JOIN md_caregiver_individual_profiles ip ON ip.caregiver_id = ce.caregiver_id
+        LEFT JOIN md_salutations s ON s.id = ip.salutation_id
+        LEFT JOIN md_caregiver_business_profiles bp ON bp.caregiver_id = ce.caregiver_id
+        GROUP BY ce.caregiver_id
+        ORDER BY total_events DESC
+      `);
+
+      const recentPage = Math.max(1, Number(req.query.recent_page) || 1);
+      const recentLimit = Math.min(200, Math.max(1, Number(req.query.recent_limit) || 50));
+
+      // On-demand filters for the Recent Events tab
+      const fEvent = typeof req.query.event_type === "string" ? req.query.event_type.trim() : "";
+      const fCaregiver = req.query.filter_caregiver_id ? Number(req.query.filter_caregiver_id) : null;
+      const fFrom = typeof req.query.from === "string" ? req.query.from.trim() : "";
+      const fTo = typeof req.query.to === "string" ? req.query.to.trim() : "";
+      const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+      if ((fFrom && !dateRe.test(fFrom)) || (fTo && !dateRe.test(fTo))) {
+        return res.status(400).json({ status: "error", message: "Filter dates must be YYYY-MM-DD" });
+      }
+
+      const recentWhere: string[] = [];
+      const recentParams: any[] = [];
+      if (fEvent) { recentWhere.push("ce.event_type = ?"); recentParams.push(fEvent); }
+      if (fCaregiver !== null && Number.isFinite(fCaregiver) && fCaregiver > 0) { recentWhere.push("ce.caregiver_id = ?"); recentParams.push(fCaregiver); }
+      if (fFrom) { recentWhere.push("ce.created_at >= ?"); recentParams.push(`${fFrom} 00:00:00`); }
+      if (fTo) { recentWhere.push("ce.created_at <= ?"); recentParams.push(`${fTo} 23:59:59`); }
+      const recentWhereSql = recentWhere.length > 0 ? `WHERE ${recentWhere.join(" AND ")}` : "";
+
+      const [recentCount]: any = await pool.query(
+        `SELECT COUNT(*) AS n FROM md_caregiver_contact_events ce ${recentWhereSql}`,
+        recentParams
+      );
+      const recentTotal = recentCount[0]?.n || 0;
+
+      const [recent]: any = await pool.query(`
+        SELECT ce.id, ce.caregiver_id, ce.event_type, ce.phone_number, ce.ip_address, ce.device_info, ce.created_at, ce.beneficiary_id,
+               COALESCE(NULLIF(TRIM(CONCAT(IFNULL(s.name,''),' ',IFNULL(ip.first_name,''),' ',IFNULL(ip.last_name,''))), ''), bp.business_name, ct.name) AS caregiver_name,
+               ct.name AS caregiver_type,
+               COALESCE(NULLIF(TRIM(CONCAT(IFNULL(ben.first_name,''),' ',IFNULL(ben.last_name,''))), ''), b.beneficiary_name) AS beneficiary_name,
+               COALESCE(ben.mobile, b.beneficiary_mobile) AS beneficiary_mobile
+        FROM md_caregiver_contact_events ce
+        LEFT JOIN md_beneficiaries ben ON ben.id = ce.beneficiary_id
+        LEFT JOIN md_caregivers c ON c.id = ce.caregiver_id
+        LEFT JOIN md_caregiver_types ct ON ct.id = c.caregiver_type_id
+        LEFT JOIN md_caregiver_individual_profiles ip ON ip.caregiver_id = ce.caregiver_id
+        LEFT JOIN md_salutations s ON s.id = ip.salutation_id
+        LEFT JOIN md_caregiver_business_profiles bp ON bp.caregiver_id = ce.caregiver_id
+        LEFT JOIN md_bookings b ON b.id = ce.booking_id
+        ${recentWhereSql}
+        ORDER BY ce.created_at DESC
+        LIMIT ? OFFSET ?
+      `, [...recentParams, recentLimit, (recentPage - 1) * recentLimit]);
+
+      const [summary]: any = await pool.query(`
+        SELECT
+          SUM(event_type = 'impression') AS impressions,
+          SUM(event_type = 'page_view') AS page_views,
+          SUM(event_type = 'booking_click') AS booking_clicks,
+          SUM(event_type = 'map_click') AS map_clicks,
+          SUM(event_type = 'whatsapp_booking') AS whatsapp_bookings,
+          SUM(event_type = 'whatsapp_chat') AS whatsapp_chats,
+          SUM(event_type = 'phone_call') AS phone_calls,
+          COUNT(*) AS total_events,
+          SUM(created_at >= NOW() - INTERVAL 7 DAY) AS last_7_days
+        FROM md_caregiver_contact_events
+      `);
+
+      res.json({ status: "success", data: { totals, recent, recent_total: recentTotal, recent_page: recentPage, recent_limit: recentLimit, summary: summary[0] || {} } });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Admin: clean analytics events — globally or per caregiver, with an optional
+  // date range (from/to as YYYY-MM-DD, both inclusive, both optional).
+  // GET = preview count only, DELETE = perform the deletion.
+  const analyticsCleanHandler: express.RequestHandler = async (req, res) => {
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      const caregiverId = req.query.caregiver_id ? Number(req.query.caregiver_id) : null;
+      const from = typeof req.query.from === "string" ? req.query.from.trim() : "";
+      const to = typeof req.query.to === "string" ? req.query.to.trim() : "";
+      const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+      if (caregiverId !== null && (!Number.isFinite(caregiverId) || caregiverId <= 0)) {
+        return res.status(400).json({ status: "error", message: "Invalid caregiver_id" });
+      }
+      if ((from && !dateRe.test(from)) || (to && !dateRe.test(to))) {
+        return res.status(400).json({ status: "error", message: "Dates must be YYYY-MM-DD" });
+      }
+      if (from && to && from > to) {
+        return res.status(400).json({ status: "error", message: "'From' date must be before 'To' date" });
+      }
+
+      const where: string[] = [];
+      const params: any[] = [];
+      if (caregiverId !== null) { where.push("caregiver_id = ?"); params.push(caregiverId); }
+      if (from) { where.push("created_at >= ?"); params.push(`${from} 00:00:00`); }
+      if (to) { where.push("created_at <= ?"); params.push(`${to} 23:59:59`); }
+
+      const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+
+      // Preview count first so the admin sees what is being removed
+      const [countRows]: any = await pool.query(
+        `SELECT COUNT(*) AS n FROM md_caregiver_contact_events ${whereSql}`,
+        params
+      );
+
+      if (req.query.preview === "1") {
+        return res.json({ status: "success", matched: countRows[0]?.n || 0 });
+      }
+
+      const [result]: any = await pool.query(
+        `DELETE FROM md_caregiver_contact_events ${whereSql}`,
+        params
+      );
+
+      res.json({ status: "success", deleted: result.affectedRows || 0, matched: countRows[0]?.n || 0 });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  };
+  app.get("/api/admin/analytics", requireAdmin, analyticsCleanHandler);
+  app.delete("/api/admin/analytics", requireAdmin, analyticsCleanHandler);
+
+  // Admin: lightweight per-caregiver metric counts for list/card chips.
+  app.get("/api/admin/caregiver-metrics", requireAdmin, async (req, res) => {
+    try {
+      const pool = getPool();
+      const [rows]: any = await pool.query(`
+        SELECT
+          ce.caregiver_id,
+          SUM(ce.event_type = 'impression') AS impressions,
+          SUM(ce.event_type = 'page_view') AS page_views,
+          SUM(ce.event_type = 'booking_click') AS booking_clicks,
+          SUM(ce.event_type = 'map_click') AS map_clicks,
+          SUM(ce.event_type = 'whatsapp_booking') AS whatsapp_bookings,
+          SUM(ce.event_type = 'phone_call') AS phone_calls
+        FROM md_caregiver_contact_events ce
+        GROUP BY ce.caregiver_id
+      `);
+      res.json({ status: "success", data: rows || [] });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Admin: rating moderation — list (with eligibility), edit, approve, delete.
+  app.get("/api/admin/ratings", requireAdmin, async (req, res) => {
+    const { caregiver_id, status } = req.query;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      let query = `
+        SELECT r.id, r.caregiver_id, r.beneficiary_id, r.rating, r.review,
+               r.is_approved, r.approved_at, r.created_at, r.updated_at,
+               CONCAT(COALESCE(b.first_name, ''), ' ', COALESCE(b.last_name, '')) AS beneficiary_name,
+               b.mobile AS beneficiary_mobile,
+               COALESCE(NULLIF(TRIM(CONCAT(IFNULL(s.name,''),' ',IFNULL(ip.first_name,''),' ',IFNULL(ip.last_name,''))), ''), bp.business_name, ct.name) AS caregiver_name,
+               ct.name AS caregiver_type,
+               (SELECT COUNT(*) FROM md_bookings bk WHERE bk.caregiver_id = r.caregiver_id AND bk.beneficiary_id = r.beneficiary_id AND bk.status = 'confirmed') AS booking_count,
+               (SELECT COUNT(*) FROM md_caregiver_contact_events ce WHERE ce.caregiver_id = r.caregiver_id AND ce.beneficiary_id = r.beneficiary_id AND ce.event_type IN ('phone_call','whatsapp_booking')) AS contact_count
+        FROM md_caregiver_ratings r
+        LEFT JOIN md_beneficiaries b ON r.beneficiary_id = b.id
+        LEFT JOIN md_caregivers c ON c.id = r.caregiver_id
+        LEFT JOIN md_caregiver_types ct ON ct.id = c.caregiver_type_id
+        LEFT JOIN md_caregiver_individual_profiles ip ON ip.caregiver_id = r.caregiver_id
+        LEFT JOIN md_salutations s ON s.id = ip.salutation_id
+        LEFT JOIN md_caregiver_business_profiles bp ON bp.caregiver_id = r.caregiver_id`;
+      const params: any[] = [];
+      const where: string[] = [];
+      if (caregiver_id) { where.push("r.caregiver_id = ?"); params.push(caregiver_id); }
+      if (status === 'pending') where.push("r.is_approved = 0");
+      if (status === 'approved') where.push("r.is_approved = 1");
+      if (where.length) query += " WHERE " + where.join(" AND ");
+      query += " ORDER BY r.is_approved ASC, r.updated_at DESC LIMIT 500";
+      const [rows]: any = await pool.query(query, params);
+      res.json({ status: "success", data: rows });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.put("/api/admin/ratings/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const { rating, review, is_approved } = req.body || {};
+    const numericRating = rating !== undefined ? Number(rating) : undefined;
+    if (numericRating !== undefined && (!numericRating || numericRating < 1 || numericRating > 5)) {
+      return res.status(400).json({ status: "error", message: "Rating must be between 1 and 5." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      const [existing]: any = await pool.query("SELECT * FROM md_caregiver_ratings WHERE id = ?", [id]);
+      if (existing.length === 0) return res.status(404).json({ status: "error", message: "Rating not found." });
+
+      const newRating = numericRating !== undefined ? numericRating : existing[0].rating;
+      const newReview = review !== undefined ? (review || null) : existing[0].review;
+      let approved = existing[0].is_approved;
+      let approvedAt = existing[0].approved_at;
+      let approvedBy = existing[0].approved_by;
+      if (is_approved !== undefined) {
+        approved = is_approved ? 1 : 0;
+        approvedAt = is_approved ? new Date() : null;
+        approvedBy = is_approved ? (req as any).admin?.id || null : null;
+      }
+
+      await pool.query(
+        "UPDATE md_caregiver_ratings SET rating = ?, review = ?, is_approved = ?, approved_at = ?, approved_by = ? WHERE id = ?",
+        [newRating, newReview, approved, approvedAt, approvedBy, id]
+      );
+      const [rows]: any = await pool.query("SELECT * FROM md_caregiver_ratings WHERE id = ?", [id]);
+      res.json({ status: "success", data: rows[0] });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.post("/api/admin/ratings/:id/approval", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    const { is_approved } = req.body || {};
+    if (is_approved === undefined) {
+      return res.status(400).json({ status: "error", message: "is_approved (true/false) is required." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      await pool.query(
+        "UPDATE md_caregiver_ratings SET is_approved = ?, approved_at = ?, approved_by = ? WHERE id = ?",
+        [is_approved ? 1 : 0, is_approved ? new Date() : null, is_approved ? (req as any).admin?.id || null : null, id]
+      );
+      const [rows]: any = await pool.query("SELECT * FROM md_caregiver_ratings WHERE id = ?", [id]);
+      res.json({ status: "success", data: rows[0] });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.delete("/api/admin/ratings/:id", requireAdmin, async (req, res) => {
+    const { id } = req.params;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      await pool.query("DELETE FROM md_caregiver_ratings WHERE id = ?", [id]);
+      res.json({ status: "success" });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.get("/api/bookings", async (req, res) => {
+    const { caregiver_id, beneficiary_id, beneficiary_mobile } = req.query;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      // Strip country code / spaces so 919867... and 9867... both match.
+      const mobileDigits = String(beneficiary_mobile || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
+
+      let query = `SELECT b.*, c.mobile AS caregiver_mobile, c.is_verified AS caregiver_verified,
+                          COALESCE(NULLIF(TRIM(CONCAT(IFNULL(ip.first_name,''),' ',IFNULL(ip.last_name,''))), ''), bp.business_name) AS caregiver_name,
+                          ip.whatsapp AS caregiver_whatsapp
+                   FROM md_bookings b
+                   LEFT JOIN md_caregivers c ON c.id = b.caregiver_id
+                   LEFT JOIN md_caregiver_individual_profiles ip ON ip.caregiver_id = c.id
+                   LEFT JOIN md_caregiver_business_profiles bp ON bp.caregiver_id = c.id`;
+      const params: any[] = [];
+      if (caregiver_id) {
+        query += " WHERE b.caregiver_id = ?";
+        params.push(caregiver_id);
+      } else if (mobileDigits) {
+        query += " WHERE REPLACE(REPLACE(b.beneficiary_mobile, ' ', ''), '+91', '') = ?";
+        params.push(mobileDigits);
+      } else if (beneficiary_id) {
+        query += " WHERE b.beneficiary_id = ?";
+        params.push(beneficiary_id);
+      }
+      query += " ORDER BY b.created_at DESC LIMIT 50";
+      const [rows]: any = await pool.query(query, params);
+      res.json({ status: "success", data: rows });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Cancel a booking — only allowed by the mobile number that made it.
+  app.patch("/api/bookings/:id/cancel", async (req, res) => {
+    const { id } = req.params;
+    const { mobile } = req.body || {};
+    const mobileDigits = String(mobile || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
+    if (!mobileDigits) {
+      return res.status(400).json({ status: "error", message: "Mobile number is required to cancel a booking." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      const [rows]: any = await pool.query("SELECT * FROM md_bookings WHERE id = ?", [id]);
+      const booking = rows[0];
+      if (!booking) return res.status(404).json({ status: "error", message: "Booking not found." });
+
+      const bookingMobile = String(booking.beneficiary_mobile || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
+      if (bookingMobile !== mobileDigits) {
+        return res.status(403).json({ status: "error", message: "This booking was made with a different mobile number." });
+      }
+      if (booking.status === 'cancelled') {
+        return res.json({ status: "success", message: "Booking was already cancelled." });
+      }
+      await pool.query("UPDATE md_bookings SET status = 'cancelled', cancelled_at = NOW() WHERE id = ?", [id]);
+      res.json({ status: "success", message: "Booking cancelled." });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
     }
@@ -1929,24 +3330,41 @@ export async function createApp() {
         addressRows,
         providerRows
       ]: any = await Promise.all([
-        pool.query("SELECT name, 'caregiver_type' as type FROM md_caregiver_types WHERE name LIKE ? LIMIT 3", [`%${query}%`]),
-        pool.query("SELECT name, 'speciality_type' as type FROM md_speciality_types WHERE name LIKE ? LIMIT 3", [`%${query}%`]),
-        pool.query("SELECT name, 'speciality' as type FROM md_specialities WHERE name LIKE ? LIMIT 3", [`%${query}%`]),
-        pool.query("SELECT name, 'diagnostic_type' as type FROM md_diagnostic_types WHERE name LIKE ? LIMIT 3", [`%${query}%`]),
-        pool.query("SELECT name, 'diagnostic_service' as type FROM md_diagnostic_services WHERE name LIKE ? LIMIT 3", [`%${query}%`]),
+        pool.query("SELECT name, 'caregiver_type' as type FROM md_caregiver_types WHERE is_active = 1 AND is_deleted = 0 AND name LIKE ? LIMIT 3", [`%${query}%`]),
+        pool.query("SELECT name, 'speciality_type' as type FROM md_speciality_types WHERE is_active = 1 AND is_deleted = 0 AND name LIKE ? LIMIT 3", [`%${query}%`]),
+        pool.query("SELECT s.name, 'speciality' as type FROM md_specialities s LEFT JOIN md_speciality_types t ON s.speciality_type_id = t.id WHERE s.is_active = 1 AND s.is_deleted = 0 AND (t.id IS NULL OR (t.is_active = 1 AND t.is_deleted = 0)) AND s.name LIKE ? LIMIT 3", [`%${query}%`]),
+        pool.query("SELECT name, 'diagnostic_type' as type FROM md_diagnostic_types WHERE is_active = 1 AND is_deleted = 0 AND name LIKE ? LIMIT 3", [`%${query}%`]),
+        pool.query("SELECT s.name, 'diagnostic_service' as type FROM md_diagnostic_services s LEFT JOIN md_diagnostic_types t ON s.diagnostic_type_id = t.id WHERE s.is_active = 1 AND s.is_deleted = 0 AND (t.id IS NULL OR (t.is_active = 1 AND t.is_deleted = 0)) AND s.name LIKE ? LIMIT 3", [`%${query}%`]),
         pool.query("SELECT DISTINCT pincode as name, 'pincode' as type FROM md_pincodes WHERE pincode LIKE ? LIMIT 5", [`%${query}%`]),
         pool.query("SELECT DISTINCT city as name, 'city' as type FROM md_pincodes WHERE city LIKE ? LIMIT 5", [`%${query}%`]),
         pool.query("SELECT DISTINCT district as name, 'district' as type FROM md_pincodes WHERE district LIKE ? LIMIT 5", [`%${query}%`]),
-        pool.query("SELECT DISTINCT address as name, 'address' as type FROM md_caregiver_locations WHERE address LIKE ? LIMIT 5", [`%${query}%`]),
+        pool.query("SELECT DISTINCT cl.address as name, 'address' as type FROM md_caregiver_locations cl JOIN md_caregivers c ON cl.caregiver_id = c.id JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id WHERE c.is_active = 1 AND c.is_deleted = 0 AND ct.is_active = 1 AND ct.is_deleted = 0 AND cl.address LIKE ? LIMIT 5", [`%${query}%`]),
         pool.query(`
-          SELECT name, 'provider' as type FROM (
-            SELECT CONCAT(IFNULL(first_name, ''), ' ', IFNULL(last_name, '')) as name FROM md_caregiver_individual_profiles
+          SELECT name, category, 'provider' as type FROM (
+            SELECT CONCAT(IFNULL(ip.first_name, ''), ' ', IFNULL(ip.last_name, '')) as name, ct.name as category, c.id as cid
+            FROM md_caregiver_individual_profiles ip
+            JOIN md_caregivers c ON ip.caregiver_id = c.id
+            JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id
+            WHERE c.is_active = 1 AND c.is_deleted = 0 AND ct.is_active = 1 AND ct.is_deleted = 0
+              AND (CONCAT(IFNULL(ip.first_name, ''), ' ', IFNULL(ip.last_name, '')) LIKE ? OR ip.profession LIKE ?)
             UNION
-            SELECT business_name as name FROM md_caregiver_business_profiles
-          ) combined_names WHERE name LIKE ? LIMIT 10
-        `, [`%${query}%`])
+            SELECT bp.business_name as name, ct.name as category, c.id as cid
+            FROM md_caregiver_business_profiles bp
+            JOIN md_caregivers c ON bp.caregiver_id = c.id
+            JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id
+            WHERE c.is_active = 1 AND c.is_deleted = 0 AND ct.is_active = 1 AND ct.is_deleted = 0
+              AND bp.business_name LIKE ?
+          ) combined_names ORDER BY name LIMIT 10
+        `, [`%${query}%`, `%${query}%`, `%${query}%`])
       ]);
 
+      // Tag every suggestion with a display group so the UI can render
+      // sectioned suggestions (categories / providers / locations).
+      const groupOf = (type: string): string => {
+        if (type === 'provider') return 'Providers';
+        if (['pincode', 'city', 'district', 'address'].includes(type)) return 'Locations';
+        return 'Categories & Specialities';
+      };
       const suggestions = [
         ...caregiverTypeRows[0],
         ...specialityTypeRows[0],
@@ -1958,7 +3376,7 @@ export async function createApp() {
         ...districtRows[0],
         ...addressRows[0],
         ...providerRows[0]
-      ];
+      ].map((s: any) => ({ ...s, group: groupOf(String(s.type)) }));
 
       res.json({ status: "success", data: suggestions });
     } catch (error: any) {
@@ -1967,29 +3385,58 @@ export async function createApp() {
   });
 
   app.get("/api/search/unified", async (req, res) => {
-    const { q, pincode, city, district, address, category_id } = req.query;
-    if (!q && !category_id && !pincode && !city && !district && !address) return res.json({ status: "success", data: [] });
+    const { pincode, city, district, address, category_id, lat, lng } = req.query;
+    const rawQ = String(req.query.q || "");
+    const sortMode = String(req.query.sort || "relevant");
+
+    // --- Intent detection from the raw query -------------------------------
+    // "near me" / "nearby" / "around me" → always the user's current location
+    const nearMeRe = /\bnear\s*me\b|\bnear\s*by\s*me\b|\baround\s*me\b|\bnearby\b/i;
+    // "hospital open 24/7", "24x7", "open 24 hours" → only 24/7 providers
+    const open247Re = /\bopen\s*24\s*(?:[\/x×]\s*7|hours?)\b|\b24\s*[\/x×]\s*7\s*(?:hours?)?\b/i;
+    const wantsNearMe = nearMeRe.test(rawQ);
+    const wants24x7 = open247Re.test(rawQ);
+
+    // Strip intent phrases + generic filler words; remaining words are the
+    // actual search terms (OR-matched, ranked by relevance).
+    const cleanedQ = rawQ.replace(nearMeRe, " ").replace(open247Re, " ");
+    const STOPWORDS = new Set(["a", "an", "the", "in", "at", "for", "of", "me", "my",
+      "best", "good", "top", "near", "nearby", "find", "want", "need", "please",
+      "specialize", "specialized", "specializing", "open"]);
+    const terms = cleanedQ
+      .split(/[\s,]+/)
+      .map(t => t.trim())
+      .filter(t => t.length > 0 && !STOPWORDS.has(t.toLowerCase()));
 
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
-      const terms = q ? (q as string).split(' ').filter(t => t.length > 0) : [];
       let query = `
         SELECT 
           c.*, 
           ct.name as type_name, ct.icon as type_icon,
-          ip.first_name, ip.last_name, ip.profile_photo, ip.profession,
+          ip.first_name, ip.last_name, ip.profile_photo, ip.profession, ip.experience_years,
+          sal.name as salutation_name,
           bp.business_name, bp.logo as business_logo,
           dp.business_name as diagnostic_business_name, dp.banner_photo as diagnostic_banner,
           hp.business_name as hospital_business_name, hp.banner_photo as hospital_banner,
           dsp.business_name as drugstore_business_name, dsp.banner_photo as drugstore_banner,
           ap.business_name as ambulance_business_name, ap.banner_photo as ambulance_banner,
           mp.business_name as mortuary_business_name, mp.banner_photo as mortuary_banner,
-          cl.address as location_address, cl.pincode as location_pincode, cl.city as location_city, cl.district as location_district
+          cl.address as location_address, cl.pincode as location_pincode, cl.city as location_city, cl.district as location_district,
+          (SELECT GROUP_CONCAT(DISTINCT s2.name SEPARATOR ', ') FROM md_caregiver_specialities cs2 JOIN md_specialities s2 ON cs2.speciality_id = s2.id WHERE cs2.caregiver_id = c.id) AS specializations,
+          (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services
+          ${lat && lng ? `, MIN(6371 * acos(
+            LEAST(1, GREATEST(-1,
+              cos(radians(${parseFloat(lat as string)})) * cos(radians(IFNULL(cl.latitude, ${parseFloat(lat as string)}))) *
+              cos(radians(IFNULL(cl.longitude, ${parseFloat(lng as string)})) - radians(${parseFloat(lng as string)})) +
+              sin(radians(${parseFloat(lat as string)})) * sin(radians(IFNULL(cl.latitude, ${parseFloat(lat as string)}))))
+          ))) AS distance_km` : ''}
         FROM md_caregivers c
         JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id
         LEFT JOIN md_caregiver_individual_profiles ip ON c.id = ip.caregiver_id
+        LEFT JOIN md_salutations sal ON ip.salutation_id = sal.id
         LEFT JOIN md_caregiver_business_profiles bp ON c.id = bp.caregiver_id
         LEFT JOIN md_caregiver_diagnostic_profiles dp ON c.id = dp.caregiver_id
         LEFT JOIN md_caregiver_hospital_profiles hp ON c.id = hp.caregiver_id
@@ -1998,16 +3445,22 @@ export async function createApp() {
         LEFT JOIN md_caregiver_mortuary_profiles mp ON c.id = mp.caregiver_id
         LEFT JOIN md_caregiver_specialities cs ON c.id = cs.caregiver_id
         LEFT JOIN md_specialities s ON cs.speciality_id = s.id
+        LEFT JOIN md_speciality_types st ON s.speciality_type_id = st.id
         LEFT JOIN md_caregiver_diagnostic_services cds ON c.id = cds.caregiver_id
         LEFT JOIN md_diagnostic_services ds ON cds.diagnostic_service_id = ds.id
+        LEFT JOIN md_diagnostic_types dt ON ds.diagnostic_type_id = dt.id
         LEFT JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id
-        WHERE c.is_active = 1 AND c.is_verified = 1
+        WHERE c.is_active = 1 AND c.is_deleted = 0 AND ct.is_active = 1 AND ct.is_deleted = 0
       `;
       
       const params: any[] = [];
       const conditions: string[] = [];
 
       terms.forEach(term => {
+        // Search across: caregiver name (individual + all business profiles),
+        // caregiver type, profession, specialty types (name + description),
+        // specialties, diagnostic types (name + description), diagnostic
+        // services, and location fields.
         conditions.push(`(
           ip.first_name LIKE ? OR 
           ip.last_name LIKE ? OR
@@ -2018,7 +3471,12 @@ export async function createApp() {
           ap.business_name LIKE ? OR
           mp.business_name LIKE ? OR
           ct.name LIKE ? OR 
+          ip.profession LIKE ? OR
+          st.name LIKE ? OR
+          st.description LIKE ? OR
           s.name LIKE ? OR 
+          dt.name LIKE ? OR
+          dt.description LIKE ? OR
           ds.name LIKE ? OR 
           cl.pincode LIKE ? OR 
           cl.city LIKE ? OR 
@@ -2026,11 +3484,15 @@ export async function createApp() {
           cl.address LIKE ?
         )`);
         const p = `%${term}%`;
-        params.push(p, p, p, p, p, p, p, p, p, p, p, p, p, p, p);
+        params.push(p, p, p, p, p, p, p, p, p, p, p, p, p, p, p, p, p, p, p, p);
       });
 
       if (conditions.length > 0) {
-        query += " AND " + conditions.join(" AND ");
+        // OR semantics: a row matching any term is a candidate; relevance
+        // scoring below ranks rows matching more (and more important) terms
+        // higher, so multi-word queries like "apollo hospital" still surface
+        // exact matches first.
+        query += " AND (" + conditions.join(" OR ") + ")";
       }
 
       if (category_id) {
@@ -2038,32 +3500,118 @@ export async function createApp() {
         params.push(category_id);
       }
 
+      // Intent: "hospital open 24/7" → only providers with a 24/7 schedule
+      if (wants24x7) {
+        query += " AND EXISTS (SELECT 1 FROM md_caregiver_availability av247 WHERE av247.caregiver_id = c.id AND av247.is_24_7 = 1)";
+      }
+
       if (pincode) {
         query += " AND cl.pincode = ?";
         params.push(pincode);
       } else if (city) {
-        query += " AND cl.city = ?";
+        query += " AND LOWER(cl.city) = LOWER(?)";
         params.push(city);
       } else if (district) {
-        query += " AND cl.district = ?";
+        query += " AND LOWER(cl.district) = LOWER(?)";
         params.push(district);
       } else if (address) {
         query += " AND cl.address LIKE ?";
         params.push(`%${address}%`);
       }
 
-      query += " GROUP BY c.id ORDER BY c.created_at DESC LIMIT 50";
+      query += " GROUP BY c.id LIMIT 300";
       
       const [rows]: any = await pool.query(query, params);
-      
-      const formatted = rows.map((r: any) => ({
-        ...r,
-        display_name: r.hospital_business_name || r.drugstore_business_name || r.ambulance_business_name || r.mortuary_business_name || r.diagnostic_business_name || r.business_name || `${r.first_name || ''} ${r.last_name || ''}`.trim(),
-        display_image: r.hospital_banner || r.drugstore_banner || r.ambulance_banner || r.mortuary_banner || r.diagnostic_banner || r.business_logo || r.profile_photo,
-        address: r.location_address || r.address
-      }));
 
-      res.json({ status: "success", data: formatted });
+      const ratingMap = await buildRatingMap(pool);
+      const availMap = await buildAvailabilityMap(pool);
+
+      const formatted = rows.map((r: any) => {
+        const ratings = ratingMap.get(Number(r.id)) || { avg_rating: 0, rating_count: 0 };
+        const avails = availMap.get(Number(r.id)) || [];
+        return {
+          ...stripSensitive(r),
+          avg_rating: ratings.avg_rating,
+          rating_count: ratings.rating_count,
+          availability_summary: buildAvailabilitySummary(avails),
+          display_name: r.hospital_business_name || r.drugstore_business_name || r.ambulance_business_name || r.mortuary_business_name || r.diagnostic_business_name || r.business_name || `${r.salutation_name || ''} ${r.first_name || ''} ${r.last_name || ''}`.trim(),
+          display_photo: r.profile_photo,
+          display_banner: r.hospital_banner || r.drugstore_banner || r.ambulance_banner || r.mortuary_banner || r.diagnostic_banner || r.business_logo,
+          display_image: r.profile_photo || r.business_logo || r.hospital_banner || r.drugstore_banner || r.ambulance_banner || r.mortuary_banner || r.diagnostic_banner,
+          address: r.location_address || r.address
+        };
+      });
+
+      // --- Relevance scoring + sorting --------------------------------------
+      // Default ("Relevant"): blend of nearest distance, verified status and
+      // high ratings. Text-match strength is added on top when searching.
+      const field = (r: any, ...keys: string[]) =>
+        keys.map(k => String(r[k] || "")).join(" ").toLowerCase();
+      const hayFor = (r: any) => field(r,
+        "display_name", "type_name", "profession", "specializations", "services",
+        "location_city", "location_district", "location_address", "location_pincode");
+      const distanceOf = (r: any) =>
+        r.distance_km !== undefined && r.distance_km !== null && Number.isFinite(Number(r.distance_km))
+          ? Number(r.distance_km) : null;
+
+      const baseScore = (r: any) => {
+        let s = 0;
+        const d = distanceOf(r);
+        if (d !== null) s += 6 / (1 + Math.max(0, d)); // closest → up to ~6 pts
+        if (Number(r.is_verified) === 1) s += 3;       // verified badge
+        s += Number(r.avg_rating || 0) * 1.5;          // ratings 0–5 → 0–7.5
+        s += Math.min(Number(r.rating_count || 0), 20) * 0.05;
+        return s;
+      };
+
+      const textScore = (r: any) => {
+        if (terms.length === 0) return 0;
+        const hay = hayFor(r);
+        let matched = 0;
+        for (const t of terms) if (hay.includes(t.toLowerCase())) matched++;
+        if (matched === 0) return 0;
+        let s = matched * 2;
+        if (field(r, "display_name").includes(terms[0].toLowerCase())) s += 2;
+        if (field(r, "type_name", "profession", "specializations", "services").includes(terms[0].toLowerCase())) s += 1;
+        return s;
+      };
+
+      const distNullsLast = (a: any, b: any) => {
+        const da = distanceOf(a), db = distanceOf(b);
+        if (da === null && db === null) return 0;
+        if (da === null) return 1;
+        if (db === null) return -1;
+        return da - db;
+      };
+
+      let sorted = formatted;
+      switch (sortMode) {
+        case "nearest":
+          sorted = [...formatted].sort((a, b) => distNullsLast(a, b) || baseScore(b) - baseScore(a));
+          break;
+        case "rating_desc":
+          sorted = [...formatted].sort((a, b) =>
+            (Number(b.avg_rating) || 0) - (Number(a.avg_rating) || 0) ||
+            (Number(b.rating_count) || 0) - (Number(a.rating_count) || 0) ||
+            distNullsLast(a, b));
+          break;
+        case "rating_asc":
+          sorted = [...formatted].sort((a, b) =>
+            (Number(a.avg_rating) || 0) - (Number(b.avg_rating) || 0) ||
+            distNullsLast(a, b));
+          break;
+        case "relevant":
+        default:
+          sorted = [...formatted].sort((a, b) =>
+            (textScore(b) + baseScore(b)) - (textScore(a) + baseScore(a)));
+          break;
+      }
+
+      res.json({
+        status: "success",
+        data: sorted,
+        meta: { near_me: wantsNearMe, open_247: wants24x7, sort: sortMode }
+      });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
     }
@@ -2084,10 +3632,10 @@ export async function createApp() {
       `, [id]);
       if (caregiverRows.length === 0) return res.status(404).json({ status: "error", message: "Caregiver not found" });
 
-      const caregiver = caregiverRows[0];
+      const caregiver = stripSensitive(caregiverRows[0]);
 
       // Fetch Profile
-      const [ipRows]: any = await pool.query("SELECT * FROM md_caregiver_individual_profiles WHERE caregiver_id = ?", [id]);
+      const [ipRows]: any = await pool.query("SELECT ip.*, sal.name as salutation_name FROM md_caregiver_individual_profiles ip LEFT JOIN md_salutations sal ON ip.salutation_id = sal.id WHERE ip.caregiver_id = ?", [id]);
       const [bpRows]: any = await pool.query("SELECT * FROM md_caregiver_business_profiles WHERE caregiver_id = ?", [id]);
       const [dpRows]: any = await pool.query("SELECT * FROM md_caregiver_diagnostic_profiles WHERE caregiver_id = ?", [id]);
       const [hpRows]: any = await pool.query("SELECT * FROM md_caregiver_hospital_profiles WHERE caregiver_id = ?", [id]);
@@ -2105,11 +3653,16 @@ export async function createApp() {
 
       // Fetch Associated Doctors for Hospital
       const [docRows]: any = await pool.query(`
-        SELECT ad.*, ip.first_name, ip.last_name, ct.name as type_name
+        SELECT ad.*, sal.name as salutation_name, ip.first_name, ip.last_name, ip.profile_photo, ip.profession, ct.name as type_name,
+               (SELECT GROUP_CONCAT(DISTINCT s.name SEPARATOR ', ')
+                  FROM md_caregiver_specialities cs
+                  JOIN md_specialities s ON cs.speciality_id = s.id
+                  WHERE cs.caregiver_id = ad.doctor_id) AS specializations
         FROM md_hospital_associated_doctors ad
         JOIN md_caregiver_individual_profiles ip ON ad.doctor_id = ip.caregiver_id
         JOIN md_caregivers c ON ad.doctor_id = c.id
         JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id
+        LEFT JOIN md_salutations sal ON ip.salutation_id = sal.id
         WHERE ad.hospital_id = ?
       `, [id]);
 
@@ -2146,16 +3699,18 @@ export async function createApp() {
       const [locRows]: any = await pool.query("SELECT * FROM md_caregiver_locations WHERE caregiver_id = ? ORDER BY sort_order ASC, id ASC", [id]);
       const [availRows]: any = await pool.query("SELECT * FROM md_caregiver_availability WHERE caregiver_id = ?", [id]);
 
-      // Map combined results
-      const combinedAvailability = locRows.map((loc: any) => {
-        const avail = availRows.find((a: any) => a.location_id === loc.id) || {};
-        return {
+      // Map combined results: one entry per (location, availability row) so
+      // per-day schedules (several rows sharing one location) all surface.
+      const combinedAvailability = locRows.flatMap((loc: any) => {
+        const avails = availRows.filter((a: any) => a.location_id === loc.id);
+        const rows = avails.length > 0 ? avails : [{} as any];
+        return rows.map((avail: any) => ({
           ...loc,
           ...avail,
           id: loc.id, // Ensure location ID is used as primary key in UI
-          weekdays: typeof avail.weekdays === 'string' ? avail.weekdays.split(',') : (avail.weekdays || []),
-          time_slots: typeof avail.time_slots === 'string' ? JSON.parse(avail.time_slots) : (avail.time_slots || [])
-        };
+          weekdays: parseJsonOrCsv(avail.weekdays),
+          time_slots: parseTimeSlotsTolerant(avail.time_slots)
+        }));
       });
 
       res.json({
@@ -2173,9 +3728,113 @@ export async function createApp() {
           associated_doctors_detailed: docRows,
           vehicles: vehRows,
           qualifications: qualRows,
-          availability: combinedAvailability
+          availability: combinedAvailability,
+          locations: locRows
         }
       });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // AJAX field validation for the Caregiver form (on blur)
+  // Validates a single field per its type & required-ness, plus DB uniqueness.
+  app.post("/api/caregivers/validate-field", async (req, res) => {
+    const { field, value, excludeId, caregiverTypeId } = req.body || {};
+    const val = String(value ?? '').trim();
+    const exclude = Number(excludeId) || 0;
+
+    const VALIDATORS: Record<string, { required: (typeName: string) => boolean; test?: RegExp; message?: string; unique?: { table: string; column: string }[] }> = {
+      first_name: { required: (t) => t === 'individual' },
+      mobile: {
+        required: () => true,
+        test: /^\d{10}$/,
+        message: 'Enter a valid 10-digit mobile number',
+        unique: [{ table: 'md_caregivers', column: 'mobile' }]
+      },
+      whatsapp: {
+        required: () => false,
+        test: /^\d{10}$/,
+        message: 'Enter a valid 10-digit WhatsApp number'
+      },
+      email: {
+        required: () => false,
+        test: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
+        message: 'Enter a valid email address',
+        unique: [
+          { table: 'md_caregiver_individual_profiles', column: 'email' },
+          { table: 'md_caregiver_business_profiles', column: 'email' }
+        ]
+      },
+      pincode: {
+        required: () => false,
+        test: /^\d{6}$/,
+        message: 'Enter a valid 6-digit pincode'
+      },
+      business_name: { required: (t) => t !== 'individual' },
+      gst_number: {
+        required: () => false,
+        test: /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/,
+        message: 'Enter a valid 15-character GSTIN'
+      },
+      registration_number: {
+        required: () => false,
+        unique: [
+          { table: 'md_caregiver_individual_profiles', column: 'registration_number' },
+          { table: 'md_caregiver_business_profiles', column: 'registration_number' }
+        ]
+      }
+    };
+
+    try {
+      const rule = VALIDATORS[String(field)];
+      if (!rule) return res.json({ status: "success", valid: true, error: null });
+
+      // Resolve caregiver type name for required-ness (individual vs business)
+      let typeName = '';
+      if (caregiverTypeId) {
+        const pool0 = getPool();
+        const [tRows]: any = await pool0.query("SELECT name FROM md_caregiver_types WHERE id = ?", [caregiverTypeId]);
+        typeName = String(tRows?.[0]?.name || '').toLowerCase();
+      }
+
+      // Required check
+      if (!val) {
+        if (rule.required(typeName)) {
+          const label = String(field).replace(/_/g, ' ');
+          return res.json({ status: "success", valid: false, error: `${label.charAt(0).toUpperCase() + label.slice(1)} is required` });
+        }
+        return res.json({ status: "success", valid: true, error: null });
+      }
+
+      // Type/format check
+      if (rule.test && !rule.test.test(val)) {
+        return res.json({ status: "success", valid: false, error: rule.message || 'Invalid value' });
+      }
+
+      // Uniqueness check (per profile table, skipping soft-deleted rows and the record being edited)
+      if (rule.unique) {
+        const pool = getPool();
+        for (const u of rule.unique) {
+          const params: any[] = [val];
+          let sql = `SELECT id FROM ${u.table} WHERE ${u.column} = ?`;
+          if (u.table === 'md_caregivers') {
+            sql += ' AND is_deleted = 0';
+          } else {
+            sql += ' AND caregiver_id IN (SELECT id FROM md_caregivers WHERE is_deleted = 0)';
+          }
+          if (exclude) {
+            sql += u.table === 'md_caregivers' ? ' AND id != ?' : ' AND caregiver_id != ?';
+            params.push(exclude);
+          }
+          const [rows]: any = await pool.query(sql + ' LIMIT 1', params);
+          if (rows.length > 0) {
+            return res.json({ status: "success", valid: false, error: `This ${String(field).replace(/_/g, ' ')} is already registered` });
+          }
+        }
+      }
+
+      return res.json({ status: "success", valid: true, error: null });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
     }
@@ -2194,8 +3853,11 @@ export async function createApp() {
       if (profile.banner_photo) profile.banner_photo = processBase64Image(profile.banner_photo);
       if (profile.bannerPhoto) profile.bannerPhoto = processBase64Image(profile.bannerPhoto);
       if (profile.medical_license) profile.medical_license = processBase64Image(profile.medical_license);
+      if (profile.document_medical_license) profile.document_medical_license = processBase64Image(profile.document_medical_license);
       if (profile.id_evidence) profile.id_evidence = processBase64Image(profile.id_evidence);
+      if (profile.document_identity_evidence) profile.document_identity_evidence = processBase64Image(profile.document_identity_evidence);
       if (profile.logo) profile.logo = processBase64Image(profile.logo);
+      if (profile.business_logo) profile.business_logo = processBase64Image(profile.business_logo);
     }
     try {
       const pool = getPool();
@@ -2291,8 +3953,8 @@ export async function createApp() {
               sp.profession || null,
               sp.registration_number || sp.regNumber || null,
               sp.profile_photo || sp.profilePhoto || null,
-              sp.medical_license || null,
-              sp.id_evidence || null
+              sp.document_medical_license || sp.medical_license || null,
+              sp.document_identity_evidence || sp.id_evidence || null
             ]
           );
         }
@@ -2347,22 +4009,29 @@ export async function createApp() {
 
         // 5. Availability & Locations
         if (availability && Array.isArray(availability)) {
+          const locCache = new Map<string, number>();
           for (let i = 0; i < availability.length; i++) {
             const a = availability[i];
             const weekdays = Array.isArray(a.weekdays) ? a.weekdays.join(',') : (a.weekdays || '');
             const timeSlots = JSON.stringify(a.time_slots || []);
-            
-            // Insert Location
-            const [locResult]: any = await connection.query(
-              "INSERT INTO md_caregiver_locations (caregiver_id, pincode, address, city, district, state, latitude, longitude, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              [caregiverId, a.pincode || null, a.address || null, a.city || null, a.district || null, a.state || null, a.latitude || null, a.longitude || null, i * 10]
-            );
-            const locationId = locResult.insertId;
+
+            // Reuse the location row when identical location fields repeat
+            // (per-day availability rows share one service location).
+            const locKey = JSON.stringify([a.pincode || null, a.address || null, a.city || null, a.district || null, a.state || null, a.latitude ?? null, a.longitude ?? null]);
+            let locationId = locCache.get(locKey);
+            if (locationId === undefined) {
+              const [locResult]: any = await connection.query(
+                "INSERT INTO md_caregiver_locations (caregiver_id, pincode, address, city, district, state, latitude, longitude, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [caregiverId, a.pincode || null, a.address || null, a.city || null, a.district || null, a.state || null, a.latitude || null, a.longitude || null, i * 10]
+              );
+              locationId = locResult.insertId;
+              locCache.set(locKey, locationId);
+            }
 
             // Insert Availability
             await connection.query(
-              "INSERT INTO md_caregiver_availability (caregiver_id, location_id, weekdays, time_slots, is_24_7, special_attraction, booking_phone, booking_whatsapp, booking_form_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              [caregiverId, locationId, weekdays, timeSlots, a.is_24_7 || 0, a.special_attraction || null, a.booking_phone || null, a.booking_whatsapp || null, a.booking_form_url || null]
+              "INSERT INTO md_caregiver_availability (caregiver_id, location_id, weekdays, time_slots, is_24_7, special_attraction, booking_condition, booking_phone, booking_whatsapp, booking_form_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              [caregiverId, locationId, weekdays, timeSlots, a.is_24_7 || 0, a.special_attraction || null, a.booking_condition || null, a.booking_phone || null, a.booking_whatsapp || null, a.booking_form_url || null]
             );
           }
         }
@@ -2403,18 +4072,30 @@ export async function createApp() {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
+      // Snapshot every stored image for this caregiver so files replaced or
+      // removed by this update can be purged from uploads afterwards.
+      const beforeUploads: any[] = [];
+      for (const [table, cols] of Object.entries(CAREGIVER_IMAGE_COLUMNS)) {
+        beforeUploads.push(...await snapshotUploadValues(pool, table, "caregiver_id = ?", [id], cols));
+      }
+
       const connection = await pool.getConnection();
       try {
         await connection.beginTransaction();
 
-        // 1. Update Core
+        // 1. Update Core (only fields actually present in the request)
         const [existingCore]: any = await connection.query("SELECT is_verified, mobile FROM md_caregivers WHERE id = ?", [id]);
         const wasVerified = existingCore.length > 0 && existingCore[0].is_verified;
 
-        await connection.query(
-          "UPDATE md_caregivers SET mobile = ?, caregiver_type_id = ?, is_active = ? WHERE id = ?",
-          [mobile, caregiver_type_id, is_active !== undefined ? is_active : 1, id]
-        );
+        const coreUpdates: string[] = [];
+        const coreParams: any[] = [];
+        if (mobile !== undefined) { coreUpdates.push("mobile = ?"); coreParams.push(mobile); }
+        if (caregiver_type_id !== undefined) { coreUpdates.push("caregiver_type_id = ?"); coreParams.push(caregiver_type_id); }
+        if (is_active !== undefined) { coreUpdates.push("is_active = ?"); coreParams.push(is_active); }
+        if (coreUpdates.length > 0) {
+          coreParams.push(id);
+          await connection.query(`UPDATE md_caregivers SET ${coreUpdates.join(", ")} WHERE id = ?`, coreParams);
+        }
 
         if (wasVerified) {
           try {
@@ -2432,7 +4113,10 @@ export async function createApp() {
 
         // 2. Profile
         const sp = profile || {};
-        
+
+        // Shared helper: partial saves must never null out stored data
+        const coalesceUpdate = (cols: string[]) => cols.map((c) => `${c} = COALESCE(?, ${c})`).join(', ');
+
         let profileTable = null;
         if (typeName?.includes('Diagnostic')) profileTable = 'md_caregiver_diagnostic_profiles';
         else if (typeName?.includes('Hospital') || typeName?.includes('Clinic')) profileTable = 'md_caregiver_hospital_profiles';
@@ -2440,85 +4124,85 @@ export async function createApp() {
         else if (typeName?.includes('Ambulance')) profileTable = 'md_caregiver_ambulance_profiles';
         else if (typeName?.includes('Mortuary')) profileTable = 'md_caregiver_mortuary_profiles';
 
+        const bizCols = ['business_name', 'registration_number', 'registering_authority', 'gst_number', 'national_accreditation', 'global_accreditation', 'iso_standards', 'banner_photo'];
+        const bizVals = [
+          sp.business_name || sp.businessName || null,
+          sp.registration_number || sp.regNumber || null,
+          sp.registering_authority || sp.regAuthority || null,
+          sp.gst_number || sp.gstNumber || null,
+          sp.national_accreditation || sp.nationalAccreditation || null,
+          sp.global_accreditation || sp.globalAccreditation || null,
+          sp.iso_standards || sp.isoStandards || null,
+          sp.banner_photo || sp.bannerPhoto || null
+        ];
+
         if (profileTable) {
           await connection.query(
             `INSERT INTO ${profileTable} 
-            (caregiver_id, business_name, registration_number, registering_authority, gst_number, national_accreditation, global_accreditation, iso_standards, banner_photo) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (caregiver_id, ${bizCols.join(', ')}) 
+            VALUES (?, ${bizCols.map(() => '?').join(', ')})
             ON DUPLICATE KEY UPDATE 
-            business_name = VALUES(business_name),
-            registration_number = VALUES(registration_number),
-            registering_authority = VALUES(registering_authority),
-            gst_number = VALUES(gst_number),
-            national_accreditation = VALUES(national_accreditation),
-            global_accreditation = VALUES(global_accreditation),
-            iso_standards = VALUES(iso_standards),
-            banner_photo = VALUES(banner_photo)`,
-            [
-              id,
-              sp.business_name || sp.businessName || null,
-              sp.registration_number || sp.regNumber || null,
-              sp.registering_authority || sp.regAuthority || null,
-              sp.gst_number || sp.gstNumber || null,
-              sp.national_accreditation || sp.nationalAccreditation || null,
-              sp.global_accreditation || sp.globalAccreditation || null,
-              sp.iso_standards || sp.isoStandards || null,
-              sp.banner_photo || sp.bannerPhoto || null
-            ]
+            ${coalesceUpdate(bizCols)}`,
+            [id, ...bizVals, ...bizVals]
           );
         }
 
         const individualTypes = ['Diagnostic Center', 'Hospital / Nursing Home / Clinic', 'Drug Store', 'Ambulance', 'Mortuary Van', 'Individual Caregiver'];
         const isIndividualType = true;
+        const indCols = ['salutation_id', 'first_name', 'last_name', 'email', 'whatsapp', 'date_of_birth', 'gender', 'blood_group_id', 'pincode', 'address', 'city', 'district', 'state', 'experience_years', 'profession', 'registration_number', 'profile_photo', 'document_medical_license', 'document_identity_evidence'];
+        const indVals = [
+          sp.salutation_id || null, 
+          sp.first_name || sp.name || null, 
+          sp.last_name || null, 
+          sp.email || null, 
+          sp.whatsapp || null,
+          sp.date_of_birth || sp.dob || null, 
+          sp.gender || null, 
+          sp.blood_group_id || null, 
+          sp.pincode || null, 
+          sp.address || null, 
+          sp.city || null, 
+          sp.district || null, 
+          sp.state || null, 
+          sp.experience_years || 0,
+          sp.profession || null,
+          sp.registration_number || sp.regNumber || null,
+          sp.profile_photo || sp.profilePhoto || null,
+          sp.document_medical_license || sp.medical_license || sp.medicalLicense || null,
+          sp.document_identity_evidence || sp.id_evidence || sp.idEvidence || null
+        ];
         if (isIndividualType) {
           await connection.query(
             `INSERT INTO md_caregiver_individual_profiles 
-            (caregiver_id, salutation_id, first_name, last_name, email, whatsapp, date_of_birth, gender, blood_group_id, pincode, address, city, district, state, experience_years, profession, registration_number, profile_photo, document_medical_license, document_identity_evidence) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (caregiver_id, ${indCols.join(', ')}) 
+            VALUES (?, ${indCols.map(() => '?').join(', ')})
             ON DUPLICATE KEY UPDATE 
-            salutation_id = VALUES(salutation_id),
-            first_name = VALUES(first_name),
-            last_name = VALUES(last_name),
-            email = VALUES(email),
-            whatsapp = VALUES(whatsapp),
-            date_of_birth = VALUES(date_of_birth),
-            gender = VALUES(gender),
-            blood_group_id = VALUES(blood_group_id),
-            pincode = VALUES(pincode),
-            address = VALUES(address),
-            city = VALUES(city),
-            district = VALUES(district),
-            state = VALUES(state),
-            experience_years = VALUES(experience_years),
-            profession = VALUES(profession),
-            registration_number = VALUES(registration_number),
-            profile_photo = VALUES(profile_photo),
-            document_medical_license = VALUES(document_medical_license),
-            document_identity_evidence = VALUES(document_identity_evidence)`,
-            [
-              id,
-              sp.salutation_id || null, 
-              sp.first_name || sp.name || null, 
-              sp.last_name || null, 
-              sp.email || null, 
-              sp.whatsapp || null,
-              sp.date_of_birth || sp.dob || null, 
-              sp.gender || null, 
-              sp.blood_group_id || null, 
-              sp.pincode || null, 
-              sp.address || null, 
-              sp.city || null, 
-              sp.district || null, 
-              sp.state || null, 
-              sp.experience_years || 0,
-              sp.profession || null,
-              sp.registration_number || sp.regNumber || null,
-              sp.profile_photo || sp.profilePhoto || null,
-              sp.document_medical_license || sp.medical_license || sp.medicalLicense || null,
-              sp.document_identity_evidence || sp.id_evidence || sp.idEvidence || null
-            ]
+            ${coalesceUpdate(indCols)}`,
+            [id, ...indVals, ...indVals]
           );
         }
+
+        // 2.1 Business Profile (POC / branding info, incl. logo)
+        const bpCols = ['business_name', 'email', 'pincode', 'address', 'city', 'district', 'state', 'license_number', 'logo'];
+        const bpVals = [
+          sp.business_name || sp.businessName || null,
+          sp.email || null,
+          sp.pincode || null,
+          sp.address || null,
+          sp.city || null,
+          sp.district || null,
+          sp.state || null,
+          sp.license_number || null,
+          sp.logo || null
+        ];
+        await connection.query(
+          `INSERT INTO md_caregiver_business_profiles 
+          (caregiver_id, ${bpCols.join(', ')}) 
+          VALUES (?, ${bpCols.map(() => '?').join(', ')})
+          ON DUPLICATE KEY UPDATE 
+          ${coalesceUpdate(bpCols)}`,
+          [id, ...bpVals, ...bpVals]
+        );
 
         // 3. Specialities
         await connection.query("DELETE FROM md_caregiver_specialities WHERE caregiver_id = ?", [id]);
@@ -2578,27 +4262,42 @@ export async function createApp() {
         await connection.query("DELETE FROM md_caregiver_availability WHERE caregiver_id = ?", [id]);
         await connection.query("DELETE FROM md_caregiver_locations WHERE caregiver_id = ?", [id]);
         if (availability && Array.isArray(availability)) {
+          const locCache = new Map<string, number>();
           for (let i = 0; i < availability.length; i++) {
             const a = availability[i];
             const weekdays = Array.isArray(a.weekdays) ? a.weekdays.join(',') : (a.weekdays || '');
             const timeSlots = JSON.stringify(a.time_slots || []);
 
-            // Insert Location
-            const [locResult]: any = await connection.query(
-              "INSERT INTO md_caregiver_locations (caregiver_id, pincode, address, city, district, state, latitude, longitude, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              [id, a.pincode || null, a.address || null, a.city || null, a.district || null, a.state || null, a.latitude || null, a.longitude || null, i * 10]
-            );
-            const locationId = locResult.insertId;
+            // Reuse the location row when identical location fields repeat
+            // (per-day availability rows share one service location).
+            const locKey = JSON.stringify([a.pincode || null, a.address || null, a.city || null, a.district || null, a.state || null, a.latitude ?? null, a.longitude ?? null]);
+            let locationId = locCache.get(locKey);
+            if (locationId === undefined) {
+              const [locResult]: any = await connection.query(
+                "INSERT INTO md_caregiver_locations (caregiver_id, pincode, address, city, district, state, latitude, longitude, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [id, a.pincode || null, a.address || null, a.city || null, a.district || null, a.state || null, a.latitude || null, a.longitude || null, i * 10]
+              );
+              locationId = locResult.insertId;
+              locCache.set(locKey, locationId);
+            }
 
             // Insert Availability
             await connection.query(
-              "INSERT INTO md_caregiver_availability (caregiver_id, location_id, weekdays, time_slots, is_24_7, special_attraction, booking_phone, booking_whatsapp, booking_form_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              [id, locationId, weekdays, timeSlots, a.is_24_7 || 0, a.special_attraction || null, a.booking_phone || null, a.booking_whatsapp || null, a.booking_form_url || null]
+              "INSERT INTO md_caregiver_availability (caregiver_id, location_id, weekdays, time_slots, is_24_7, special_attraction, booking_condition, booking_phone, booking_whatsapp, booking_form_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              [id, locationId, weekdays, timeSlots, a.is_24_7 || 0, a.special_attraction || null, a.booking_condition || null, a.booking_phone || null, a.booking_whatsapp || null, a.booking_form_url || null]
             );
           }
         }
 
         await connection.commit();
+
+        // After-snapshot: purge upload files that this update removed/replaced
+        const afterUploads: any[] = [];
+        for (const [table, cols] of Object.entries(CAREGIVER_IMAGE_COLUMNS)) {
+          afterUploads.push(...await snapshotUploadValues(pool, table, "caregiver_id = ?", [id], cols));
+        }
+        deleteReplacedUploads(beforeUploads, afterUploads);
+
         res.json({ status: "success" });
       } catch (err) {
         await connection.rollback();
@@ -2643,7 +4342,13 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      
+
+      // Snapshot every image this caregiver owns, for disk cleanup after the delete
+      const orphanUploads: any[] = [];
+      for (const [table, cols] of Object.entries(CAREGIVER_IMAGE_COLUMNS)) {
+        orphanUploads.push(...await snapshotUploadValues(pool, table, "caregiver_id = ?", [id], cols));
+      }
+
       const connection = await pool.getConnection();
       try {
         await connection.beginTransaction();
@@ -2666,6 +4371,10 @@ export async function createApp() {
         await connection.query(`DELETE FROM md_caregivers WHERE id = ?`, [id]);
         
         await connection.commit();
+
+        // Row data is gone — now remove the attached image files from disk
+        deleteUploadFiles(...orphanUploads);
+
         res.json({ status: "success", message: "Caregiver permanently deleted" });
       } catch (err: any) {
         await connection.rollback();
@@ -2727,7 +4436,7 @@ export async function createApp() {
 
   // --- END CAREGIVERS MODULE ---
 
-  app.post("/api/admin/notifications/event", async (req, res) => {
+  app.post("/api/admin/notifications/event", requireAdmin, async (req, res) => {
     const { title, message, type, targetType } = req.body;
     if (!title || !message) return res.status(400).json({ status: "error", message: "Missing required fields" });
     try {
@@ -2771,16 +4480,26 @@ export async function createApp() {
   });
 
   // Org Settings
+  // GET stays public but only returns client-facing columns (never gemini_api_keys)
+  const ORG_SETTINGS_PUBLIC_COLUMNS = [
+    'id', 'org_name', 'address', 'support_number', 'email', 'website',
+    'admin_logo', 'login_logo', 'mobile_logo', 'splash_asset', 'test_mode',
+    'enable_smart_ai',
+    'brand_color', 'accent_color', 'success_color', 'error_color',
+    'warning_color', 'info_color', 'heading_text_color', 'body_text_color',
+    'heading_font', 'body_font', 'preloader_icon'
+  ];
+
   app.get("/api/org-settings", async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      const [rows]: any = await pool.query(`SELECT * FROM md_org_settings LIMIT 1`);
+      const [rows]: any = await pool.query(`SELECT ${ORG_SETTINGS_PUBLIC_COLUMNS.join(", ")} FROM md_org_settings LIMIT 1`);
       res.json({ status: "success", data: rows[0] || {} });
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/org-settings", async (req, res) => {
+  app.post("/api/org-settings", requireAdmin, async (req, res) => {
     const body = req.body;
     if (body.admin_logo) body.admin_logo = processBase64Image(body.admin_logo);
     if (body.login_logo) body.login_logo = processBase64Image(body.login_logo);
@@ -2790,7 +4509,10 @@ export async function createApp() {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
-      
+
+      const ORG_IMAGE_FIELDS = ['admin_logo', 'login_logo', 'mobile_logo', 'splash_asset', 'preloader_icon'];
+      const oldUploads = await snapshotUploadValues(pool, "md_org_settings", "id = 1", [], ORG_IMAGE_FIELDS);
+
       const fields = [
         'org_name', 'address', 'support_number', 'email', 'website', 
         'admin_logo', 'login_logo', 'mobile_logo', 'splash_asset', 'test_mode',
@@ -2812,12 +4534,130 @@ export async function createApp() {
       if (updates.length > 0) {
         await pool.query(`UPDATE md_org_settings SET ${updates.join(", ")} WHERE id = 1`, params);
       }
+
+      // Purge replaced branding images
+      deleteReplacedUploads(oldUploads, ORG_IMAGE_FIELDS.map(f => body[f]));
+
       res.json({ status: "success" });
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
+  // Email Templates (admin-managed automated emails)
+  // Client contract: rows are keyed by string `id`, expose name/subject/body/description,
+  // and POST receives the full template object for upsert.
+  const EMAIL_TEMPLATE_DEFAULTS: Record<string, { name: string; subject: string; body: string; description: string }> = {
+    welcome_mail: {
+      name: 'Welcome Mail',
+      subject: 'Welcome to [OrgName] - Let\'s get started!',
+      body: 'Hi {{name}},\n\nWelcome to [OrgName]. We are excited to have you on board. Your account has been created successfully.\n\nYou can now log in and explore our services.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to new users/caregivers upon registration.'
+    },
+    verified_mail: {
+      name: 'Verified Mail',
+      subject: 'Profile Verified - [OrgName]',
+      body: 'Hello {{name}},\n\nYour profile has been successfully verified by our administration team. You are now a trusted provider in our network.\n\nKeep providing excellent care!\n\nBest,\n[OrgName] Verification Team',
+      description: 'Sent when a caregiver is approved by admin.'
+    },
+    password_reset: {
+      name: 'Password Reset',
+      subject: 'Reset Your Password',
+      body: 'Hello {{name}},\n\nYou requested a password reset. Click the link below to set a new password:\n\n{{reset_link}}\n\nIf you didn\'t request this, please ignore this email.',
+      description: 'Standard security mail for password recovery.'
+    }
+  };
+
+  app.get("/api/email-templates", requireAdmin, async (req, res) => {
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [rows]: any = await pool.query("SELECT template_key, subject, body_html FROM md_email_templates WHERE is_active = 1");
+      const savedMap = new Map<string, { subject: string; body: string }>();
+      for (const r of rows) {
+        savedMap.set(String(r.template_key), { subject: r.subject, body: r.body_html });
+      }
+      const data = Object.entries(EMAIL_TEMPLATE_DEFAULTS).map(([key, def]) => {
+        const saved = savedMap.get(key);
+        return {
+          id: key,
+          name: def.name,
+          description: def.description,
+          subject: saved?.subject ?? def.subject,
+          body: saved?.body ?? def.body
+        };
+      });
+      res.json({ status: "success", data });
+    } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
+  });
+
+  app.post("/api/email-templates", requireAdmin, async (req, res) => {
+    const { id, subject, body } = req.body || {};
+    if (!id || !subject || body === undefined) {
+      return res.status(400).json({ status: "error", message: "Missing required fields" });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      await pool.query(
+        `INSERT INTO md_email_templates (template_key, subject, body_html) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE subject = VALUES(subject), body_html = VALUES(body_html), is_active = 1`,
+        [String(id), String(subject), String(body)]
+      );
+      res.json({ status: "success" });
+    } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
+  });
+
+  // Smart AI assist (server-side Gemini keys — keys never reach the client)
+  app.post("/api/ai/assist", async (req, res) => {
+    const { prompt } = req.body || {};
+    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+      return res.status(400).json({ status: "error", message: "Prompt is required." });
+    }
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+
+      const [orgRows]: any = await pool.query("SELECT gemini_api_keys FROM md_org_settings LIMIT 1");
+      const rawKeys = orgRows[0]?.gemini_api_keys;
+      let keys: string[] = [];
+      if (rawKeys) {
+        const raw = String(rawKeys).trim();
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            // Admin panel stores keys as [{ key, active, balance }, ...]
+            keys = parsed
+              .filter((k: any) => !(k && typeof k === 'object' && k.active === false))
+              .map((k: any) => (typeof k === 'string' ? k : k?.key))
+              .filter((k: any) => typeof k === 'string' && k.trim());
+          }
+        } catch {
+          keys = raw.split(/[\n,]/).map((k: string) => k.trim()).filter(Boolean);
+        }
+      }
+
+      if (keys.length === 0) {
+        return res.status(503).json({ status: "error", message: "AI not configured" });
+      }
+
+      const apiKey = keys[Math.floor(Math.random() * keys.length)];
+      const ai = new GoogleGenAI({ apiKey });
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: prompt.trim()
+      });
+      const text = response.text || '';
+      if (!text.trim()) {
+        return res.status(500).json({ status: "error", message: "AI returned an empty response." });
+      }
+      res.json({ status: "success", text });
+    } catch (error: any) {
+      console.error("AI assist failed:", error);
+      res.status(500).json({ status: "error", message: error?.message || "AI request failed." });
+    }
+  });
+
   // SMTP Settings
-  app.get("/api/smtp-settings", async (req, res) => {
+  app.get("/api/smtp-settings", requireAdmin, async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -2826,7 +4666,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/smtp-settings", async (req, res) => {
+  app.post("/api/smtp-settings", requireAdmin, async (req, res) => {
     const body = req.body;
     try {
       const pool = getPool();
@@ -2849,7 +4689,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/smtp-settings/test", async (req, res) => {
+  app.post("/api/smtp-settings/test", requireAdmin, async (req, res) => {
     const { host, port, username, password, encryption, from_name, from_email, testEmail } = req.body;
     if (!host || !port) {
       return res.status(400).json({ status: "error", message: "SMTP Host and Port are required." });
@@ -2887,7 +4727,7 @@ export async function createApp() {
   });
 
   // Backups
-  app.get("/api/backups", async (req, res) => {
+  app.get("/api/backups", requireAdmin, async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -2896,7 +4736,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/backups/trigger", async (req, res) => {
+  app.post("/api/backups/trigger", requireAdmin, async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -2914,7 +4754,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/backups/restore/:id", async (req, res) => {
+  app.post("/api/backups/restore/:id", requireAdmin, async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -2924,7 +4764,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/send-email", async (req, res) => {
+  app.post("/api/send-email", requireAdmin, async (req, res) => {
     const { to, subject, body } = req.body;
     try {
       const pool = getPool();
@@ -2963,7 +4803,7 @@ export async function createApp() {
     }
   });
 
-  app.delete("/api/backups/:id", async (req, res) => {
+  app.delete("/api/backups/:id", requireAdmin, async (req, res) => {
     try {
       const { id } = req.params;
       const pool = getPool();

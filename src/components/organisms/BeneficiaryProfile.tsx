@@ -1,30 +1,64 @@
-import { useState, useEffect, ChangeEvent } from 'react';
+import { useState, useEffect, FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  User, Mail, Phone, Calendar, Droplets, MapPin, 
-  Pencil, Save, X, ArrowLeft, Camera, LogOut,
-  ShieldCheck, Activity
+import {
+  User, Mail, Phone, Calendar, Droplets, MapPin, Pencil, X,
+  LogOut, ShieldCheck, Lock, CalendarCheck, ChevronRight, MessageCircle,
+  Share2, Headset
 } from 'lucide-react';
+import { Share } from '@capacitor/share';
+import { useLang } from '@/src/i18n';
+import { useOrg } from '@/src/contexts/OrgContext';
 import { Button } from '@/src/components/atoms/Components';
-import { Tooltip } from '@/src/components/atoms/Tooltip';
-import { DatePicker } from '@/src/components/atoms/DateTimePicker';
 import { cn, formatDate } from '@/src/lib/utils';
-import { ImageCropperModal } from '@/src/components/molecules/ImageCropperModal';
 import { ToastBanner, ToastState } from '@/src/components/atoms/Toast';
+import { BeneficiaryForm } from '@/src/components/organisms/admin/BeneficiaryForm';
 
 export default function BeneficiaryProfile() {
   const navigate = useNavigate();
+  const { t } = useLang();
+  const { settings } = useOrg();
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [isEditing, setIsEditing] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState<ToastState | null>(null);
-  
+
+  // Tiny local confirm dialog backing the admin form's destructive-action prompts.
+  const [confirmState, setConfirmState] = useState<{ message: string; resolve: (v: boolean) => void } | null>(null);
+
   const [profile, setProfile] = useState<any>(null);
   const [salutations, setSalutations] = useState<any[]>([]);
   const [bloodGroups, setBloodGroups] = useState<any[]>([]);
-  const [tempImage, setTempImage] = useState<string | null>(null);
-  const [showCropper, setShowCropper] = useState(false);
+  const [bookings, setBookings] = useState<any[]>([]);
+
+  // Password sheet state
+  const [showPasswordSheet, setShowPasswordSheet] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  // Help & Support sheet state
+  const [showSupportSheet, setShowSupportSheet] = useState(false);
+  const supportDigits = String(settings?.support_number || '').replace(/[^0-9]/g, '');
+  const supportWa = supportDigits.length === 10 ? `91${supportDigits}` : supportDigits;
+
+  const handleAppShare = async () => {
+    try {
+      await Share.share({
+        title: settings?.org_name || 'Mo Daaktar',
+        text: t('Trusted Care Near You'),
+        url: window.location.origin,
+        dialogTitle: t('Share App'),
+      });
+    } catch {
+      if (navigator.share) {
+        navigator.share({
+          title: settings?.org_name || 'Mo Daaktar',
+          text: t('Trusted Care Near You'),
+          url: window.location.origin,
+        }).catch(() => { });
+      }
+    }
+  };
 
   useEffect(() => {
     const beneficiaryId = localStorage.getItem('beneficiary_id');
@@ -41,74 +75,88 @@ export default function BeneficiaryProfile() {
 
     const fetchData = async () => {
       try {
-        const [pRes, sRes, bRes] = await Promise.all([
+        const [pRes, sRes, bRes, bkRes] = await Promise.all([
           fetch(`/api/beneficiaries/${beneficiaryId}`),
           fetch('/api/salutations'),
-          fetch('/api/blood-groups')
+          fetch('/api/blood-groups'),
+          fetch(`/api/bookings?beneficiary_id=${beneficiaryId}`)
         ]);
 
-        const [pJson, sJson, bJson] = await Promise.all([
-          pRes.json(),
-          sRes.json(),
-          bRes.json()
+        const [pJson, sJson, bJson, bkJson] = await Promise.all([
+          pRes.json(), sRes.json(), bRes.json(), bkRes.json()
         ]);
 
         if (pJson.status === 'success') {
-          setProfile(pJson.data);
+          const d = pJson.data;
+          if (d.dob) d.dob = String(d.dob).split('T')[0];
+          setProfile(d);
         } else {
-          setError('Profile not found');
+          setError('Profile not found.');
         }
 
         setSalutations(sJson.data || []);
         setBloodGroups(bJson.data || []);
-      } catch (err) {
-        setError('Failed to fetch profile data');
+        if (bkJson.status === 'success') setBookings(bkJson.data || []);
+      } catch {
+        setError('Could not load your profile.');
       } finally {
         setLoading(false);
       }
     };
 
     fetchData();
-  }, [navigate]);
+  }, [navigate, refreshKey]);
 
-  const handleUpdate = async () => {
-    setSaving(true);
+  const showAlert = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
+    setToast({ message, type });
+  };
+
+  const showConfirm = (message: string) =>
+    new Promise<boolean>((resolve) => setConfirmState({ message, resolve }));
+
+  const handleConfirmAnswer = (answer: boolean) => {
+    setConfirmState((prev) => {
+      prev?.resolve(answer);
+      return null;
+    });
+  };
+
+  const handleEditClose = () => {
+    setIsEditing(false);
+    setRefreshKey((k) => k + 1);
+  };
+
+  const handlePasswordSave = async (e: FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 6) {
+      setToast({ message: 'Password must be at least 6 characters.', type: 'error' });
+      return;
+    }
+    setSavingPassword(true);
     try {
-      const res = await fetch(`/api/beneficiaries/${profile.id}`, {
-        method: 'PUT',
+      const res = await fetch('/api/auth/set-password', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(profile)
+        body: JSON.stringify({
+          userId: profile.id,
+          userType: 'BENEFICIARY',
+          password: newPassword,
+          auth_token: localStorage.getItem('auth_token')
+        })
       });
       const json = await res.json();
       if (json.status === 'success') {
-        setIsEditing(false);
-        setToast({ message: 'Profile updated successfully.', type: 'success' });
+        setToast({ message: 'Login password updated.', type: 'success' });
+        setNewPassword('');
+        setShowPasswordSheet(false);
       } else {
-        setToast({ message: json.message || 'Update failed.', type: 'error' });
+        setToast({ message: json.message || 'Failed to update password.', type: 'error' });
       }
-    } catch (err) {
-      setToast({ message: 'Network error. Please try again.', type: 'error' });
+    } catch {
+      setToast({ message: 'Network error.', type: 'error' });
     } finally {
-      setSaving(false);
+      setSavingPassword(false);
     }
-  };
-
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setTempImage(reader.result as string);
-        setShowCropper(true);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleCropComplete = (croppedBase64: string) => {
-    setProfile((prev: any) => ({ ...prev, profile_photo: croppedBase64 }));
-    setShowCropper(false);
-    setTempImage(null);
   };
 
   const handleLogout = () => {
@@ -117,337 +165,391 @@ export default function BeneficiaryProfile() {
     navigate('/login');
   };
 
-
-  if (loading) return (
-    <div className="bg-slate-50 min-h-screen pt-24 px-6 pb-24 space-y-6">
-      <div className="h-8 bg-slate-200 rounded-lg w-1/2 animate-pulse mb-8" />
-      <div className="space-y-4">
-        <div className="h-16 bg-white rounded-2xl animate-pulse" />
-        <div className="h-16 bg-white rounded-2xl animate-pulse" />
-        <div className="h-16 bg-white rounded-2xl animate-pulse" />
+  if (loading) {
+    return (
+      <div className="bg-slate-50 min-h-screen p-4 space-y-4">
+        <div className="h-32 bg-white rounded-3xl animate-pulse" />
+        <div className="h-44 bg-white rounded-3xl animate-pulse" />
+        <div className="h-36 bg-white rounded-3xl animate-pulse" />
       </div>
-    </div>
-  );
+    );
+  }
 
-  if (error || !profile) return (
-    <div className="p-8 text-center bg-white min-h-screen flex flex-col items-center justify-center">
-      <p className="text-slate-500 mb-6 font-bold">{error || 'Something went wrong'}</p>
-      <Button onClick={() => navigate('/login')}>Return to Login</Button>
-    </div>
-  );
+  if (error || !profile) {
+    return (
+      <div className="p-8 text-center bg-slate-50 min-h-screen flex flex-col items-center justify-center gap-4">
+        <p className="text-slate-600 font-semibold text-sm">{error || 'Session expired'}</p>
+        <Button onClick={() => navigate('/login')}>Sign In Again</Button>
+      </div>
+    );
+  }
+
+  const salutationName = salutations.find(s => String(s.id) === String(profile.salutation_id))?.name || '';
+  const bloodGroupName = bloodGroups.find(bg => String(bg.id) === String(profile.blood_group_id))?.name || 'Not set';
+  const fullName = `${salutationName ? `${salutationName} ` : ''}${profile.first_name || ''} ${profile.last_name || ''}`.trim() || 'My Profile';
+  const mobileDigits = String(profile.mobile ?? '').replace(/\D/g, '');
+  const whatsappDigits = String(profile.whatsapp ?? '').replace(/\D/g, '');
+  const waHref = whatsappDigits
+    ? `https://wa.me/${whatsappDigits.length === 10 ? `91${whatsappDigits}` : whatsappDigits}`
+    : undefined;
 
   return (
-    <div className="pb-32 bg-white min-h-screen">
-      {/* Header */}
-      <div className="bg-white border-b border-slate-100 px-6 py-6 sticky top-0 z-40 flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <button onClick={() => navigate('/home')} className="p-2 hover:bg-slate-50 rounded-xl transition-colors">
-            <ArrowLeft className="w-5 h-5 text-slate-600" />
-          </button>
-          <h1 className="text-xl font-black text-slate-900 tracking-tight italic">
-            {isEditing ? 'Edit Profile' : 'Your Profile'}
-          </h1>
-        </div>
-        {!isEditing ? (
-          <div className="flex items-center gap-2">
-            <Tooltip content="Edit Profile" side="bottom">
-              <button 
-                onClick={() => setIsEditing(true)}
-                aria-label="Edit Profile"
-                className="p-3 bg-primary text-white rounded-xl hover:bg-primary/90 transition-all shadow-lg shadow-primary/20"
-              >
-                <Pencil className="w-4 h-4" />
-              </button>
-            </Tooltip>
-            <Tooltip content="Logout" side="bottom">
-              <button 
-                onClick={handleLogout}
-                aria-label="Logout"
-                className="p-3 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200 transition-all"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </Tooltip>
-          </div>
-        ) : (
-          <div className="flex gap-2">
-            <button 
-              onClick={() => setIsEditing(false)}
-              className="p-3 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <button 
-              onClick={handleUpdate}
-              disabled={saving}
-              className="p-3 bg-success text-white rounded-xl hover:opacity-90 shadow-lg shadow-success/20 disabled:opacity-50"
-            >
-              <Save className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="max-w-md mx-auto px-4 pt-6">
-        {showCropper && tempImage && (
-          <ImageCropperModal 
-            image={tempImage} 
-            onCropComplete={handleCropComplete} 
-            onCancel={() => setShowCropper(false)} 
-          />
-        )}
-        {!isEditing ? (
-          /* Biodata View Mode */
-          <div className="space-y-4 pb-20">
-            {/* Premium Document Header */}
-            <div className="bg-white rounded-[40px] p-8 border border-slate-100 shadow-sm relative group overflow-hidden">
-               {/* Elegant Accent */}
-               <div className="absolute top-0 right-0 w-24 h-24 bg-primary/5 rounded-full blur-2xl -mr-12 -mt-12" />
-               
-               <div className="relative flex items-center justify-between gap-6">
-                 <div className="flex-1 space-y-4">
-                   <div className="space-y-1">
-                     <div className="flex items-center gap-2 mb-2">
-                       <span className={cn(
-                         "px-2 py-0.5 rounded-md text-[8px] font-black uppercase tracking-widest border transition-colors",
-                         profile.is_verified 
-                          ? "bg-success/5 border-success/20 text-success" 
-                          : "bg-slate-50 border-slate-200 text-slate-400"
-                       )}>
-                         {profile.is_verified ? 'Verified Citizen' : 'Unverified Identity'}
-                       </span>
-                       {profile.is_active && (
-                         <div className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-                       )}
-                     </div>
-
-                     <h2 className="text-2xl font-black text-slate-900 tracking-tighter leading-tight uppercase italic underline decoration-primary/10 decoration-4 underline-offset-4">
-                       {profile.first_name} {profile.last_name}
-                     </h2>
-                   </div>
-
-                   <p className="text-[9px] font-bold text-slate-400 uppercase tracking-[0.2em] opacity-60">
-                     Health Network Passport • {profile.city}
-                   </p>
-                 </div>
-
-                 {/* Sharp Profile Photo */}
-                 <div className="relative shrink-0 pr-1">
-                   <div className="w-24 h-24 rounded-[32px] bg-white border border-slate-100 shadow-lg overflow-hidden group-hover:scale-105 transition-transform duration-500">
-                     {profile.profile_photo ? (
-                       <img src={profile.profile_photo} alt="Profile" className="w-full h-full object-cover" />
-                     ) : (
-                       <User className="w-full h-full p-6 text-slate-200" />
-                     )}
-                   </div>
-                   {profile.is_verified && (
-                     <div className="absolute -bottom-1 -right-1 w-8 h-8 bg-white border border-slate-50 text-success rounded-2xl shadow-lg flex items-center justify-center">
-                       <ShieldCheck className="w-4 h-4" />
-                     </div>
-                   )}
-                 </div>
-               </div>
-            </div>
-
-            <div className="grid gap-4">
-              <section className="bg-white rounded-[32px] border border-slate-100 shadow-sm overflow-hidden group/section">
-                <div className="px-8 py-4 bg-slate-50/50 border-b border-slate-100 flex items-center justify-between">
-                  <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Personal Identity</h3>
-                  <User className="w-3 h-3 text-slate-300 group-hover/section:text-primary transition-colors" />
-                </div>
-                <div className="p-8 space-y-6">
-                  <BiodataRow label="Full Name" value={`${salutations.find(s => s.id === profile.salutation_id)?.name || ''} ${profile.first_name} ${profile.last_name}`} />
-                  <div className="grid grid-cols-2 gap-4">
-                    <BiodataRow label="Gender" value={profile.gender} />
-                    <BiodataRow label="Mobile" value={`+91 ${profile.mobile}`} />
-                  </div>
-                  <BiodataRow label="Email" value={profile.email || 'Not Mentioned'} isItalic />
-                </div>
-              </section>
-
-              <section className="bg-white rounded-[32px] border border-slate-100 shadow-sm overflow-hidden group/section">
-                <div className="px-8 py-4 bg-slate-50/50 border-b border-slate-100 flex items-center justify-between">
-                  <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Health Record</h3>
-                  <Activity className="w-3 h-3 text-slate-300 group-hover/section:text-primary transition-colors" />
-                </div>
-                <div className="p-8 grid grid-cols-2 gap-4">
-                  <BiodataRow label="Date of Birth" value={formatDate(profile.dob)} icon={Calendar} />
-                  <BiodataRow label="Blood Group" value={bloodGroups.find(bg => bg.id === profile.blood_group_id)?.name || 'N/A'} isHighlight icon={Droplets} />
-                </div>
-              </section>
-
-              <section className="bg-white rounded-[32px] border border-slate-100 shadow-sm overflow-hidden group/section">
-                <div className="px-8 py-4 bg-slate-50/50 border-b border-slate-100 flex items-center justify-between">
-                  <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Residential Details</h3>
-                  <MapPin className="w-3 h-3 text-slate-300 group-hover/section:text-primary transition-colors" />
-                </div>
-                <div className="p-8">
-                  <BiodataRow 
-                    label="Location" 
-                    value={`${profile.address}, ${profile.city}-${profile.pincode}, ${profile.state || 'N/A'}`} 
-                  />
-                </div>
-              </section>
-            </div>
-
-          </div>
-        ) : (
-
-          /* Keep Original Edit Form UX */
-          <div className="px-6 py-8 space-y-6 bg-slate-50">
-            {/* Photo Section */}
-            <div className="flex flex-col items-center justify-center mb-8">
-              <div className="relative group">
-                <div className="w-32 h-32 rounded-[40px] bg-white border-4 border-white shadow-2xl overflow-hidden flex items-center justify-center">
+    <div className="min-h-screen bg-slate-50 pb-28">
+      {!isEditing ? (
+        <div className="p-4 space-y-4">
+          {/* App Profile Hero Card */}
+          <section className="bg-mesh-primary rounded-3xl border border-slate-200/70 shadow-xs p-5 flex flex-col gap-4 lg:flex-row lg:items-center">
+            <div className="flex flex-col items-center text-center gap-3 lg:flex-row lg:items-center lg:gap-5 lg:text-left">
+              <div className="relative shrink-0">
+                <div className="w-24 h-24 rounded-full bg-white border-4 border-white shadow-md overflow-hidden flex items-center justify-center">
                   {profile.profile_photo ? (
-                    <img src={profile.profile_photo} alt="Profile" className="w-full h-full object-cover" />
+                    <img src={profile.profile_photo} alt={fullName} className="w-full h-full object-cover" />
                   ) : (
-                    <User className="w-12 h-12 text-slate-200" />
+                    <User className="w-10 h-10 text-slate-300" />
                   )}
                 </div>
-                <label className="absolute -bottom-2 -right-2 w-10 h-10 bg-primary text-white rounded-2xl flex items-center justify-center cursor-pointer shadow-xl hover:scale-110 transition-transform border-4 border-slate-50">
-                  <Camera className="w-4 h-4" />
-                  <input type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
-                </label>
+                {profile.is_verified ? (
+                  <span className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-success text-white border-2 border-white flex items-center justify-center shadow-sm">
+                    <ShieldCheck className="w-4 h-4" />
+                  </span>
+                ) : null}
               </div>
-              <p className="mt-4 text-[10px] font-black text-slate-400 uppercase tracking-widest">Tap change photo</p>
+
+              <div className="min-w-0">
+                <h2 className="font-heading text-xl font-bold text-slate-900">{fullName}</h2>
+                <p className="text-2xs font-medium text-slate-500 mt-0.5">+91 {profile.mobile}</p>
+                <div className="flex flex-wrap items-center justify-center lg:justify-start gap-1.5 mt-2.5">
+                  {mobileDigits ? (
+                    <a
+                      href={`tel:+91${mobileDigits}`}
+                      className="inline-flex items-center gap-1 min-h-[36px] py-1.5 px-3 rounded-full bg-white/90 border border-slate-200/80 text-2xs font-bold text-slate-600 hover:border-primary/40 hover:text-primary transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                    >
+                      <Phone className="w-3 h-3" /> +91 {mobileDigits}
+                    </a>
+                  ) : null}
+                  {waHref ? (
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 min-h-[36px] py-1.5 px-3 rounded-full bg-white/90 border border-slate-200/80 text-2xs font-bold text-slate-600 hover:border-success/40 hover:text-success transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-success/30"
+                    >
+                      <MessageCircle className="w-3 h-3" /> WhatsApp
+                    </a>
+                  ) : null}
+                  {profile.email ? (
+                    <a
+                      href={`mailto:${profile.email}`}
+                      className="inline-flex items-center gap-1 min-h-[36px] py-1.5 px-3 rounded-full bg-white/90 border border-slate-200/80 text-2xs font-bold text-slate-600 max-w-full truncate hover:border-primary/40 hover:text-primary transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                    >
+                      <Mail className="w-3 h-3 shrink-0" /> <span className="truncate">{profile.email}</span>
+                    </a>
+                  ) : null}
+                </div>
+              </div>
             </div>
 
-            {/* Form Fields */}
-            <div className="space-y-4">
-              <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-6">
-                <div className="space-y-4">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Title</label>
-                    <select 
-                      value={profile.salutation_id || ''}
-                      onChange={e => setProfile({ ...profile, salutation_id: e.target.value })}
-                      className="w-full h-12 bg-slate-50 border border-slate-200 rounded-xl px-4 text-xs font-bold"
-                    >
-                      <option value="">Select Title...</option>
-                      {salutations.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                    </select>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">First Name</label>
-                      <input 
-                        type="text" 
-                        value={profile.first_name || ''}
-                        onChange={e => setProfile({ ...profile, first_name: e.target.value })}
-                        className="w-full h-12 bg-slate-50 border border-slate-200 rounded-xl px-4 text-xs font-bold"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Last Name</label>
-                      <input 
-                        type="text" 
-                        value={profile.last_name || ''}
-                        onChange={e => setProfile({ ...profile, last_name: e.target.value })}
-                        className="w-full h-12 bg-slate-50 border border-slate-200 rounded-xl px-4 text-xs font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Gender</label>
-                    <select 
-                      value={profile.gender || ''}
-                      onChange={e => setProfile({ ...profile, gender: e.target.value })}
-                      className="w-full h-12 bg-slate-50 border border-slate-200 rounded-xl px-4 text-xs font-bold"
-                    >
-                      <option value="">Select Gender...</option>
-                      <option value="Male">Male</option>
-                      <option value="Female">Female</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Email Address</label>
-                    <input 
-                      type="email" 
-                      value={profile.email || ''}
-                      onChange={e => setProfile({ ...profile, email: e.target.value })}
-                      className="w-full h-12 bg-slate-50 border border-slate-200 rounded-xl px-4 text-xs font-bold"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-6">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Birth Date</label>
-                    <DatePicker
-                      value={profile.dob ? new Date(profile.dob).toISOString().split('T')[0] : ''}
-                      onChange={val => setProfile({ ...profile, dob: val })}
-                      className="h-12"
-                      placeholder="Select birth date"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Blood Group</label>
-                    <select 
-                      value={profile.blood_group_id || ''}
-                      onChange={e => setProfile({ ...profile, blood_group_id: e.target.value })}
-                      className="w-full h-12 bg-slate-50 border border-slate-200 rounded-xl px-4 text-xs font-bold"
-                    >
-                      <option value="">Select Blood Group...</option>
-                      {bloodGroups.map(bg => <option key={bg.id} value={bg.id}>{bg.name}</option>)}
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm space-y-6">
-                <div className="space-y-4">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Full Address</label>
-                    <textarea 
-                      value={profile.address || ''}
-                      onChange={e => setProfile({ ...profile, address: e.target.value })}
-                      rows={3}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs font-bold italic resize-none"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <Button 
-                fullWidth 
-                onClick={handleUpdate}
-                loading={saving}
-                className="h-16 text-[10px] font-black uppercase tracking-[0.4em] shadow-2xl shadow-primary/10 rounded-3xl"
+            <div className="grid grid-cols-2 md:grid-cols-4 lg:flex gap-2.5 w-full lg:w-auto lg:ml-auto pt-1 lg:pt-0">
+              <button
+                type="button"
+                onClick={() => setIsEditing(true)}
+                className="h-11 rounded-2xl bg-primary text-white text-2xs font-bold flex items-center justify-center gap-1.5 px-4 whitespace-nowrap shadow-sm shadow-primary/20 active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               >
-                Save Changes
-              </Button>
+                <Pencil className="w-3.5 h-3.5" /> {t('Edit Profile')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPasswordSheet(true)}
+                className="h-11 rounded-2xl bg-white text-slate-700 text-2xs font-bold flex items-center justify-center gap-1.5 px-4 whitespace-nowrap border border-slate-200/80 hover:border-primary/40 hover:text-primary active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+              >
+                <Lock className="w-3.5 h-3.5" /> {t('Set Password')}
+              </button>
+              <button
+                type="button"
+                onClick={handleAppShare}
+                className="h-11 rounded-2xl bg-white text-slate-700 text-2xs font-bold flex items-center justify-center gap-1.5 px-4 whitespace-nowrap border border-slate-200/80 hover:border-primary/40 hover:text-primary active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+              >
+                <Share2 className="w-3.5 h-3.5" /> {t('Share App')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSupportSheet(true)}
+                className="h-11 rounded-2xl bg-white text-slate-700 text-2xs font-bold flex items-center justify-center gap-1.5 px-4 whitespace-nowrap border border-slate-200/80 hover:border-primary/40 hover:text-primary active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+              >
+                <Headset className="w-3.5 h-3.5" /> {t('Help & Support')}
+              </button>
+            </div>
+          </section>
+
+          {/* Personal & Health List Tiles */}
+          <section className="bg-white rounded-3xl border border-slate-200/70 shadow-xs overflow-hidden">
+            <div className="px-5 py-3.5 bg-primary/10 flex items-center gap-2 border-b border-slate-100">
+              <User className="w-4 h-4 text-primary" />
+              <h3 className="font-heading text-2xs font-bold text-primary uppercase tracking-wider">Personal &amp; Health Info</h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2">
+              <AppListRow icon={User} label="Gender" value={profile.gender || 'Not set'} />
+              <AppListRow icon={Calendar} label="Date of Birth" value={profile.dob ? formatDate(profile.dob) : 'Not set'} />
+              <AppListRow icon={Droplets} label="Blood Group" value={bloodGroupName} highlight />
+              <AppListRow
+                icon={Phone}
+                label="Mobile"
+                value={mobileDigits ? `+91 ${mobileDigits}` : 'Not set'}
+                href={mobileDigits ? `tel:+91${mobileDigits}` : undefined}
+              />
+              <AppListRow
+                icon={MessageCircle}
+                label="WhatsApp"
+                value={whatsappDigits ? `+91 ${whatsappDigits}` : 'Not set'}
+                href={waHref}
+                external
+              />
+              <AppListRow
+                icon={Mail}
+                label="Email"
+                value={profile.email || 'Not set'}
+                href={profile.email ? `mailto:${profile.email}` : undefined}
+              />
+            </div>
+          </section>
+
+          {/* Address & Recent Bookings — responsive two-up grid on desktop */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            {/* Address Card */}
+            <section className="bg-white rounded-3xl border border-slate-200/70 shadow-xs overflow-hidden">
+              <div className="px-5 py-3.5 bg-success/10 flex items-center gap-2 border-b border-slate-100">
+                <MapPin className="w-4 h-4 text-success" />
+                <h3 className="font-heading text-2xs font-bold text-success uppercase tracking-wider">Saved Address</h3>
+              </div>
+              <AppListRow
+                icon={MapPin}
+                label="Location"
+                value={[profile.address, profile.city, profile.district, profile.pincode, profile.state].filter(Boolean).join(', ') || 'Not set'}
+              />
+            </section>
+
+            {/* Recent Bookings */}
+            {bookings.length > 0 && (
+              <section className="bg-white rounded-3xl border border-slate-200/70 shadow-xs overflow-hidden">
+                <div className="px-5 py-3.5 bg-amber-600/10 flex items-center justify-between border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <CalendarCheck className="w-4 h-4 text-amber-700" />
+                    <h3 className="font-heading text-2xs font-bold text-amber-700 uppercase tracking-wider">My Booked Visits</h3>
+                  </div>
+                  <span className="text-2xs font-bold text-amber-700 bg-amber-600/15 px-2.5 py-0.5 rounded-full">{bookings.length}</span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {bookings.slice(0, 5).map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => navigate(`/profile/${b.caregiver_id}`)}
+                      className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/30"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                          <CalendarCheck className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">{b.booking_day} · {b.time_slot}</p>
+                          <p className="text-2xs text-slate-500 capitalize">{b.status}</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+
+          {/* Sign Out Button */}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full h-12 rounded-2xl bg-white border border-emergency/25 text-emergency text-xs font-bold flex items-center justify-center gap-2 hover:bg-emergency/5 active:scale-[0.98] transition-all"
+          >
+            <LogOut className="w-4 h-4" /> Sign Out
+          </button>
+        </div>
+      ) : (
+        /* Edit mode: the admin's real beneficiary form, rendered as a single-page timeline */
+        <BeneficiaryForm
+          variant="timeline"
+          footerOffsetClass="bottom-24 lg:bottom-0"
+          editingId={Number(localStorage.getItem('beneficiary_id')) || null}
+          onClose={handleEditClose}
+          showAlert={showAlert}
+          showConfirm={showConfirm}
+        />
+      )}
+
+      {/* Confirm dialog for the edit form's destructive-action prompts */}
+      {confirmState && (
+        <div
+          className="fixed inset-0 z-[110] bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center"
+          onClick={() => handleConfirmAnswer(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label="Confirm action"
+            className="w-full max-w-sm bg-white rounded-t-3xl sm:rounded-2xl p-5 pb-7 space-y-4 shadow-2xl"
+          >
+            <p className="text-sm font-medium text-slate-700">{confirmState.message}</p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleConfirmAnswer(false)}
+                className="h-11 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmAnswer(true)}
+                className="h-11 rounded-xl bg-primary text-white text-xs font-bold active:scale-95 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                Confirm
+              </button>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* Set Password Bottom Sheet */}
+      {showPasswordSheet && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Set Login Password"
+          className="fixed inset-0 z-[100] bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center"
+          onClick={() => setShowPasswordSheet(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-heading text-base font-bold text-slate-900">Set Login Password</h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setShowPasswordSheet(false)}
+                className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Use this password to sign in anytime with your mobile number, WhatsApp, or email.
+            </p>
+            <form onSubmit={handlePasswordSave} className="space-y-3">
+              <input
+                type="password"
+                aria-label="New password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Enter new password (min 6 characters)"
+                className="w-full h-12 bg-slate-50 border border-slate-200 rounded-2xl px-4 text-sm font-medium text-slate-800"
+              />
+              <Button fullWidth type="submit" loading={savingPassword} className="h-12 rounded-2xl text-xs font-bold">
+                Save Password
+              </Button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Help & Support Bottom Sheet */}
+      {showSupportSheet && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Need help?')}
+          className="fixed inset-0 z-[100] bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center"
+          onClick={() => setShowSupportSheet(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-heading text-base font-bold text-slate-900">{t('Need help?')}</h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setShowSupportSheet(false)}
+                className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">{t('Talk to us — we will guide you')}</p>
+            {supportDigits ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                <a
+                  href={`tel:${supportDigits}`}
+                  className="h-12 rounded-2xl bg-primary text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm shadow-primary/20 active:scale-95 transition-transform"
+                >
+                  <Phone className="w-4 h-4" /> {t('Call Us')}
+                </a>
+                <a
+                  href={`https://wa.me/${supportWa}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-12 rounded-2xl bg-success text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm shadow-success/20 active:scale-95 transition-transform"
+                >
+                  <MessageCircle className="w-4 h-4" /> {t('WhatsApp')}
+                </a>
+              </div>
+            ) : (
+              <p className="text-xs font-medium text-slate-500">{t('Support contact is not configured yet.')}</p>
+            )}
+          </div>
+        </div>
+      )}
+
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
     </div>
   );
 }
 
-function BiodataRow({ label, value, isHighlight, isMonospace, isItalic, icon: Icon }: { label: string, value: string, isHighlight?: boolean, isMonospace?: boolean, isItalic?: boolean, icon?: any }) {
+function AppListRow({
+  icon: Icon,
+  label,
+  value,
+  highlight,
+  href,
+  external,
+}: {
+  icon: any;
+  label: string;
+  value: string;
+  highlight?: boolean;
+  href?: string;
+  external?: boolean;
+}) {
   return (
-    <div className="flex flex-col gap-1.5 group/row">
-      <div className="flex items-center gap-2">
-        {Icon && <Icon className="w-3 h-3 text-slate-300 group-hover/row:text-primary transition-colors" />}
-        <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">{label}</span>
+    <div className="px-5 py-3.5 flex items-center gap-3.5 border-t border-slate-100">
+      <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+        <Icon className="w-4 h-4" />
       </div>
-      <div className="relative pl-5 before:absolute before:left-0 before:top-1/2 before:-translate-y-1/2 before:w-1 before:h-1 before:bg-slate-100 group-hover/row:before:bg-primary transition-colors">
-        <span className={cn(
-          "text-sm font-bold text-slate-700 leading-none",
-          isHighlight && "text-primary font-black",
-          isMonospace && "font-mono tracking-wider",
-          isItalic && "italic text-slate-400 font-medium"
-        )}>
-          {value || '—'}
-        </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-2xs font-medium text-slate-500">{label}</p>
+        {href ? (
+          <a
+            href={href}
+            {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+            className="text-sm font-semibold text-primary hover:underline break-all"
+          >
+            {value}
+          </a>
+        ) : (
+          <p className={cn("text-sm font-semibold break-words", highlight ? "text-primary font-bold" : "text-slate-900")}>
+            {value}
+          </p>
+        )}
       </div>
     </div>
   );

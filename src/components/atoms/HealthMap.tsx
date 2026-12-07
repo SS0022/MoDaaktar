@@ -1,9 +1,8 @@
-import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
 
-// Fix for Leaflet default icon issues in React
+// Fix for Leaflet default icon issues in bundlers
 // @ts-ignore
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -18,48 +17,51 @@ interface HealthMapProps {
   markers?: { position: [number, number]; label: string }[];
 }
 
-function ChangeView({ center, zoom }: { center: [number, number]; zoom: number }) {
-  const map = useMap();
-  useEffect(() => {
-    map.setView(center, zoom);
-  }, [center, zoom, map]);
-  return null;
-}
-
 export default function HealthMap({ center, zoom = 13, markers = [] }: HealthMapProps) {
-  const [isMounted, setIsMounted] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
 
   useEffect(() => {
-    setIsMounted(true);
-  }, []);
+    if (!containerRef.current) return;
 
-  // Use a unique key based on position to force fresh instance when target changes
-  const mapKey = `map-${center[0]}-${center[1]}-${zoom}`;
-  
+    const validLat = Number.isFinite(center[0]) ? center[0] : 20.2961;
+    const validLng = Number.isFinite(center[1]) ? center[1] : 85.8245;
+
+    if (mapRef.current) {
+      mapRef.current.remove();
+      mapRef.current = null;
+    }
+
+    const map = L.map(containerRef.current, {
+      center: [validLat, validLng],
+      zoom,
+      scrollWheelZoom: false,
+    });
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+
+    markers.forEach((marker) => {
+      if (Number.isFinite(marker.position[0]) && Number.isFinite(marker.position[1])) {
+        L.marker(marker.position).addTo(map).bindPopup(
+          `<div style="font-weight:700;font-size:12px;">${String(marker.label).replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>`
+        );
+      }
+    });
+
+    mapRef.current = map;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [center[0], center[1], zoom, JSON.stringify(markers)]);
+
   return (
-    <div className="w-full h-full rounded-2xl overflow-hidden border border-slate-200 shadow-inner">
-      {isMounted && (
-        <MapContainer 
-          key={mapKey}
-          center={center} 
-          zoom={zoom} 
-          scrollWheelZoom={false} 
-          style={{ height: '100%', width: '100%' }}
-        >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          />
-          {markers.map((marker, i) => (
-            <Marker key={i} position={marker.position}>
-              <Popup>
-                <div className="font-bold text-xs">{marker.label}</div>
-              </Popup>
-            </Marker>
-          ))}
-          <ChangeView center={center} zoom={zoom} />
-        </MapContainer>
-      )}
-    </div>
+    <div
+      ref={containerRef}
+      className="w-full h-full rounded-2xl overflow-hidden border border-slate-200 shadow-inner z-0"
+    />
   );
 }

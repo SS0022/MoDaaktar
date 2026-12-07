@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 
 interface OrgSettings {
   org_name: string;
@@ -12,7 +12,6 @@ interface OrgSettings {
   splash_asset: string;
   test_mode: number;
   enable_smart_ai: number;
-  gemini_api_keys: string;
   brand_color: string;
   accent_color: string;
   success_color: string;
@@ -29,6 +28,7 @@ interface OrgSettings {
 interface OrgContextType {
   settings: OrgSettings | null;
   loading: boolean;
+  error: string;
   refresh: () => Promise<void>;
 }
 
@@ -37,18 +37,30 @@ const OrgContext = createContext<OrgContextType | undefined>(undefined);
 export function OrgProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<OrgSettings | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const requestIdRef = useRef(0);
 
   const fetchSettings = async () => {
+    const requestId = ++requestIdRef.current;
+    setLoading(true);
     try {
       const res = await fetch('/api/org-settings');
       const data = await res.json();
+      if (requestId !== requestIdRef.current) return; // a newer fetch superseded this one
       if (data.status === 'success') {
         setSettings(data.data);
+        setError('');
+      } else {
+        setError('Failed to load organization settings.');
       }
-    } catch (error) {
-      console.error('Failed to fetch org settings:', error);
+    } catch (err) {
+      console.error('Failed to fetch org settings:', err);
+      if (requestId !== requestIdRef.current) return;
+      setError('Failed to load organization settings.');
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -64,7 +76,7 @@ export function OrgProvider({ children }: { children: ReactNode }) {
   }, [settings?.heading_font, settings?.body_font]);
 
   return (
-    <OrgContext.Provider value={{ settings, loading, refresh: fetchSettings }}>
+    <OrgContext.Provider value={{ settings, loading, error, refresh: fetchSettings }}>
       {children}
     </OrgContext.Provider>
   );

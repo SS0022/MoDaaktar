@@ -21,6 +21,7 @@ export function ImageCropperModal({
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [croppedAreaPixels, setCroppedAreaPixels] = useState<any>(null);
+  const [cropError, setCropError] = useState('');
 
   const onCropChange = (crop: { x: number, y: number }) => {
     setCrop(crop);
@@ -35,11 +36,13 @@ export function ImageCropperModal({
   }, []);
 
   const createCroppedImage = async () => {
+    setCropError('');
     try {
       const croppedImage = await getCroppedImg(image, croppedAreaPixels, outputSize);
       onCropComplete(croppedImage);
     } catch (e) {
       console.error(e);
+      setCropError('Could not process this image. Please try a different file.');
     }
   };
 
@@ -89,22 +92,26 @@ export function ImageCropperModal({
           </div>
 
           <div className="flex gap-4">
-            <Button 
-              fullWidth 
-              variant="outline" 
+            <Button
+              fullWidth
+              variant="outline"
               onClick={onCancel}
               className="h-14 rounded-2xl text-[10px] uppercase tracking-widest font-black"
             >
               Cancel
             </Button>
-            <Button 
-              fullWidth 
+            <Button
+              fullWidth
               onClick={createCroppedImage}
               className="h-14 rounded-2xl text-[10px] uppercase tracking-widest font-black"
             >
               Apply Crop <Check className="w-4 h-4 ml-2" />
             </Button>
           </div>
+
+          {cropError && (
+            <p role="alert" className="text-xs font-bold text-rose-600 text-center -mt-2">{cropError}</p>
+          )}
         </div>
       </div>
     </div>
@@ -121,11 +128,19 @@ async function getCroppedImg(
   const ctx = canvas.getContext('2d');
 
   if (!ctx) {
-    return '';
+    throw new Error('Canvas 2D context is not available.');
+  }
+
+  if (!pixelCrop || !pixelCrop.width || !pixelCrop.height) {
+    throw new Error('Crop area is not ready yet.');
   }
 
   canvas.width = outputSize.width;
   canvas.height = outputSize.height;
+
+  // Fill white first so transparent PNG areas don't render black in JPEG output.
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   ctx.drawImage(
     image,

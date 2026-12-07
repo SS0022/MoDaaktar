@@ -5,7 +5,16 @@ import firebaseConfig from '@/firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const messaging = typeof window !== "undefined" && typeof navigator !== "undefined" ? getMessaging(app) : null;
+
+// getMessaging throws on browsers/environments without supported messaging APIs — keep it lazy/safe.
+export const messaging = (() => {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return null;
+  try {
+    return getMessaging(app);
+  } catch {
+    return null;
+  }
+})();
 
 export const requestNotificationPermission = async () => {
   if (!messaging) return null;
