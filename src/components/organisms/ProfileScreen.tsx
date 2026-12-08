@@ -414,12 +414,20 @@ export default function ProfileScreen() {
             ? String(profile.experience_years).replace(/[^0-9]/g, '')
             : '';
 
+          // Business profiles are institutions — a leading salutation
+          // ("Dr. Apollo Hospitals") reads wrong, so strip it for display.
+          // Individual caregivers keep their salutation.
+          const rawName =
+            data.business_name ||
+            [profile.salutation_name, profile.first_name, profile.last_name].filter(Boolean).join(' ') ||
+            'Healthcare Provider';
+          const displayName = isIndividual
+            ? rawName
+            : rawName.replace(/^(dr|mr|mrs|ms|miss|prof|professor|er|adv)\.?\s+/i, '') || rawName;
+
           setCaregiver({
             id: data.id.toString(),
-            name:
-              data.business_name ||
-              [profile.salutation_name, profile.first_name, profile.last_name].filter(Boolean).join(' ') ||
-              'Healthcare Provider',
+            name: displayName,
             type: typeName,
             isIndividual,
             usp,
