@@ -7,6 +7,7 @@
 - The deployable zip is built at the repo root as `modaaktar-dist-<YYYY-MM-DD>.zip` (e.g. `modaaktar-dist-2026-12-08.zip`) containing:
   - the contents of `dist/` at the archive root (static site, `.htaccess`, `404.html`, `500.html`, hashed assets);
   - `dist-server/app.js` and `dist-server/server.js` under `dist-server/`.
+- For Hostinger **App Deploy** mode (Hostinger installs deps and builds itself), build a separate full-source zip `modaaktar-hostinger-app-deploy-<YYYY-MM-DD>.zip` containing the project source (package.json, lockfile, .npmrc, index.html, vite.config.ts, tsconfig.json, hostinger-entry.ts, server.ts, capacitor.config.ts, README.md, api/, src/, public/) plus the prebuilt `dist/` and `dist-server/` (app.js + server.js only) **kept under their own folder prefixes** — in production the Node server serves `dist/` from APP_ROOT, so `dist/` must not be flattened. Never include `.env`, `serviceAccountKey.json`, `uploads/`, `node_modules/`, or `.git/`.
 - Always verify the zip contents after building (entry files present, GTM tag in `index.html` if applicable). Zips are gitignored.
 - `dist-server/uploads/` is runtime data — never include it in the zip.
 
