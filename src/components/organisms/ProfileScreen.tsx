@@ -676,7 +676,7 @@ export default function ProfileScreen() {
         {topBar()}
         <div className="p-4 md:p-6 lg:p-8 space-y-4 lg:grid lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-8">
           <div className="space-y-4">
-            <div className="bg-white rounded-3xl border border-slate-200/70 p-5 flex items-start gap-4">
+            <div className="bg-white rounded-3xl border border-slate-200/70 p-4 lg:p-5 flex items-start gap-4">
               <div className="w-16 h-16 rounded-2xl bg-slate-200 animate-pulse shrink-0" />
               <div className="flex-1 space-y-2.5 pt-1">
                 <div className="h-4 w-2/3 bg-slate-200 rounded animate-pulse" />
@@ -716,7 +716,7 @@ export default function ProfileScreen() {
   };
 
   const sectionHeader = (icon: React.ReactNode, label: string) => (
-    <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+    <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5">
       {icon}
       <h2 className="font-heading text-sm font-bold text-slate-900">{label}</h2>
     </div>
@@ -941,7 +941,7 @@ export default function ProfileScreen() {
 
         {/* Regional USP / Highlight (mobile: right after identity) */}
         {caregiver.usp && (
-          <section className="lg:hidden bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5">
+          <section className="lg:hidden bg-white rounded-2xl border border-slate-200/70 shadow-xs p-4">
             <div className="font-heading text-base font-bold text-slate-900 leading-snug markdown-body">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{caregiver.usp}</ReactMarkdown>
             </div>
@@ -952,7 +952,7 @@ export default function ProfileScreen() {
         <div className="space-y-4 lg:space-y-5 min-w-0 lg:col-start-2 lg:row-start-1">
         {/* Specialities */}
         {caregiver.specialities.length > 0 && (
-          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-4 lg:p-5 space-y-3">
             {sectionHeader(<Stethoscope className="w-4 h-4 text-primary" />, t('Specialities'))}
             {chipRow(caregiver.specialities)}
           </section>
@@ -960,7 +960,7 @@ export default function ProfileScreen() {
 
         {/* Diagnostic Services */}
         {caregiver.diagnosticServices.length > 0 && (
-          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-4 lg:p-5 space-y-3">
             {sectionHeader(<Zap className="w-4 h-4 text-primary" />, t('Diagnostic Services'))}
             <div className="flex flex-wrap gap-1.5">
               {caregiver.diagnosticServices.map((s: any, i: number) => (
@@ -974,7 +974,7 @@ export default function ProfileScreen() {
 
         {/* Hospital Facilities */}
         {caregiver.facilities.length > 0 && (
-          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-4 lg:p-5 space-y-3">
             {sectionHeader(<Building2 className="w-4 h-4 text-primary" />, t('Facilities'))}
             {chipRow(caregiver.facilities)}
           </section>
@@ -982,7 +982,7 @@ export default function ProfileScreen() {
 
         {/* Associated Doctors */}
         {caregiver.doctors.length > 0 && (
-          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-4 lg:p-5 space-y-3">
             {sectionHeader(<Stethoscope className="w-4 h-4 text-primary" />, t('Our Doctors'))}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {caregiver.doctors.map((doc: any) => {
@@ -1018,7 +1018,7 @@ export default function ProfileScreen() {
 
         {/* Ambulances / Mortuary Vans */}
         {caregiver.vehicles.length > 0 && (
-          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-3">
+          <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-4 lg:p-5 space-y-3">
             {sectionHeader(<Navigation className="w-4 h-4 text-primary" />, t('Our Vehicles'))}
             <div className="space-y-2.5">
               {caregiver.vehicles.map((v: any, i: number) => (
@@ -1053,7 +1053,7 @@ export default function ProfileScreen() {
         )}
 
         {/* Booking: locations, hours, contacts, conditions — the conversion step, visually promoted */}
-        <section className="bg-white rounded-3xl border-2 border-primary/60 shadow-[0_6px_20px_rgba(11,77,143,0.10)] p-4 sm:p-5 space-y-4">
+        <section className="bg-white rounded-3xl border-2 border-primary/60 shadow-[0_6px_20px_rgba(11,77,143,0.10)] p-3 sm:p-4 space-y-3">
           {sectionHeader(<CalendarCheck className="w-4 h-4 text-primary" />, t('Booking'))}
           {caregiver.locations.length > 0 ? (
             caregiver.locations.map((loc: any, li: number) => {
@@ -1063,7 +1063,7 @@ export default function ProfileScreen() {
                 ? distanceKm(userCoords, { lat: Number(loc.lat), lng: Number(loc.lng) })
                 : null;
               return (
-              <div key={li} className="bg-slate-50/80 border border-slate-200/70 rounded-2xl p-3.5 sm:p-4 space-y-3">
+              <div key={li} className="bg-slate-50/80 border border-slate-200/70 rounded-2xl p-3 space-y-2.5">
                 {/* Address Block (Full Width on Mobile so text doesn't squish) */}
                 <div className="flex items-start gap-3">
                   <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
@@ -1098,7 +1098,7 @@ export default function ProfileScreen() {
                 {/* Opening hours: clean stacked day + pill slots on mobile, inline on sm+ */}
                 <div className="rounded-xl border border-slate-200/70 bg-white divide-y divide-slate-100 overflow-hidden">
                   {is24x7Loc ? (
-                    <div className="flex items-center justify-between gap-2 px-3.5 py-3 text-xs">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
                       <span className="inline-flex items-center gap-2 font-bold text-slate-800">
                         <Clock className="w-3.5 h-3.5 text-primary shrink-0" />
                         {t('Every Day')}
@@ -1109,7 +1109,7 @@ export default function ProfileScreen() {
                     </div>
                   ) : dayGroups.length > 0 ? (
                     dayGroups.map((g, gi) => (
-                      <div key={gi} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 px-3.5 py-3 text-xs">
+                      <div key={gi} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 px-3 py-2.5 text-xs">
                         <div className="flex items-center gap-2 shrink-0">
                           <Clock className="w-3.5 h-3.5 text-primary shrink-0" />
                           <span className="font-bold text-slate-800">{g.label}</span>
@@ -1131,7 +1131,7 @@ export default function ProfileScreen() {
                       </div>
                     ))
                   ) : (
-                    <div className="px-3.5 py-3 text-xs text-slate-500">{t('Schedule not published yet')}</div>
+                    <div className="px-3 py-2.5 text-xs text-slate-500">{t('Schedule not published yet')}</div>
                   )}
                 </div>
 
@@ -1189,7 +1189,7 @@ export default function ProfileScreen() {
         </section>
 
         {/* Ratings & Reviews */}
-        <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-5 space-y-4">
+        <section className="bg-white rounded-2xl border border-slate-200/70 shadow-xs p-4 lg:p-5 space-y-3.5">
           <div className="border-b border-slate-100 pb-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1206,7 +1206,7 @@ export default function ProfileScreen() {
           </div>
 
           {isBeneficiary && canRate && (
-            <form onSubmit={handleRatingSubmit} className="bg-slate-50 border border-slate-200/70 rounded-xl p-4 space-y-3">
+            <form onSubmit={handleRatingSubmit} className="bg-slate-50 border border-slate-200/70 rounded-xl p-3.5 space-y-2.5">
               <p className="text-xs font-bold text-slate-800">{t('Rate this caregiver')}</p>
               {userRatingPending && (
                 <p className="text-2xs font-semibold text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-2.5 py-1.5">
@@ -1331,7 +1331,7 @@ export default function ProfileScreen() {
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md max-h-[85vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-3"
+                className="w-full max-w-md max-h-[85vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl p-4 lg:p-5 space-y-3"
               >
                 <div className="flex items-center justify-between">
                   <div>
@@ -1399,7 +1399,7 @@ export default function ProfileScreen() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl p-4 sm:p-5 space-y-3.5"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1623,7 +1623,7 @@ export default function ProfileScreen() {
           aria-label={t('Booking Confirmed!')}
           className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
         >
-          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl p-6 space-y-4">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl p-5 sm:p-6 space-y-4">
             <div className="flex flex-col items-center text-center gap-2">
               <div className="w-16 h-16 rounded-full bg-success/10 flex items-center justify-center">
                 <CheckCircle2 className="w-9 h-9 text-success" />
