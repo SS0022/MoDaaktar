@@ -587,6 +587,78 @@ export async function createApp() {
     }
   });
 
+  // Logged-in admin updates their own profile (available to every admin).
+  app.put("/api/admin/me/profile", requireAdmin, async (req, res) => {
+    const { name, phone, designation, department, address, photo, joined_on } = req.body;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const email = (req as any).admin?.email;
+      const access = await loadAdminAccess(String(email || ''));
+      if (!access) return res.status(404).json({ status: "error", message: "Admin not found" });
+      const adminId = access.admin.id;
+
+      if (name !== undefined && String(name).trim()) {
+        await pool.query("UPDATE md_admins SET name = ? WHERE id = ?", [String(name).trim(), adminId]);
+      }
+
+      const hasProfileFields = phone !== undefined || designation !== undefined || department !== undefined || address !== undefined || photo !== undefined || joined_on !== undefined;
+      if (hasProfileFields) {
+        const [prows]: any = await pool.query("SELECT id FROM md_staff_profiles WHERE admin_id = ? LIMIT 1", [adminId]);
+        if (prows.length) {
+          await pool.query(
+            `UPDATE md_staff_profiles SET
+               phone = COALESCE(?, phone), designation = COALESCE(?, designation),
+               department = COALESCE(?, department), address = COALESCE(?, address),
+               photo = COALESCE(?, photo), joined_on = COALESCE(?, joined_on)
+             WHERE admin_id = ?`,
+            [phone ?? null, designation ?? null, department ?? null, address ?? null, photo ?? null, joined_on ?? null, adminId]
+          );
+        } else {
+          await pool.query(
+            "INSERT INTO md_staff_profiles (admin_id, phone, designation, department, address, photo, joined_on) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [adminId, phone || null, designation || null, department || null, address || null, photo || null, joined_on || null]
+          );
+        }
+      }
+      res.json({ status: "success" });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Logged-in admin changes their own password (requires the current one).
+  app.post("/api/admin/me/change-password", requireAdmin, async (req, res) => {
+    const { current_password, new_password } = req.body || {};
+    if (!current_password || !new_password) return res.status(400).json({ status: "error", message: "Current and new password are required" });
+    if (String(new_password).length < 6) return res.status(400).json({ status: "error", message: "New password must be at least 6 characters" });
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const email = (req as any).admin?.email;
+      const [rows]: any = await pool.query("SELECT id, password FROM md_admins WHERE email = ? LIMIT 1", [String(email || '')]);
+      if (!rows.length) return res.status(404).json({ status: "error", message: "Admin not found" });
+      const admin = rows[0];
+
+      let currentMatches = false;
+      if (admin.password && String(admin.password).includes(':')) {
+        currentMatches = verifyPassword(String(current_password), String(admin.password));
+      } else if (admin.password) {
+        currentMatches = String(admin.password) === String(current_password);
+      }
+      if (!currentMatches) return res.status(400).json({ status: "error", message: "Your current password is incorrect" });
+      if (String(current_password) === String(new_password)) {
+        return res.status(400).json({ status: "error", message: "The new password must be different from the current one" });
+      }
+
+      await pool.query("UPDATE md_admins SET password = ? WHERE id = ?", [hashPassword(String(new_password)), admin.id]);
+      notifyAdmins(pool, 'Password Changed', `Your password was changed. If this wasn't you, contact your administrator immediately.`, 'alert');
+      res.json({ status: "success" });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
   // List staff (admins + role + profile), roles and the permission catalog.
   app.get("/api/admin/staff", ...requirePerm('staff.view'), async (req, res) => {
     try {

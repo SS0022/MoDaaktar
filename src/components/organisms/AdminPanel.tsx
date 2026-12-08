@@ -44,6 +44,7 @@ import { RatingModerationManager } from './admin/RatingModerationManager';
 import StaffManager from './admin/StaffManager';
 import StaffProfileManager from './admin/StaffProfileManager';
 import RolesManager from './admin/RolesManager';
+import MyProfile from './admin/MyProfile';
 import { hasPermission } from './admin/permissions';
 
 
@@ -197,6 +198,7 @@ export default function AdminPanel() {
       label: 'Staff',
       icon: Users,
       subItems: [
+        { id: 'my_profile', label: 'My Profile', icon: UserCircle },
         { id: 'staff', label: 'Staff Management', icon: UserPlus },
         { id: 'staff_profile', label: 'Staff Profile', icon: UserCircle },
         { id: 'roles', label: 'Role & Permission', icon: Lock },
@@ -258,7 +260,6 @@ export default function AdminPanel() {
     ratings: 'ratings.moderate',
     app_config: 'app_config.manage',
     settings: 'settings.manage',
-    staff_group: 'staff.view',
     staff: 'staff.view',
     staff_profile: 'staff_profile.view',
     roles: 'roles.manage',
@@ -737,6 +738,8 @@ export default function AdminPanel() {
                 expandedMenus={expandedMenus}
                 setExpandedMenus={setExpandedMenus}
               />
+            ) : activeMenu === 'my_profile' ? (
+              <MyProfile showAlert={showAlert} />
             ) : activeMenu === 'staff' ? (
               <StaffManager showConfirm={showConfirm} showAlert={showAlert} myEmail={adminEmail} canManage={can('staff.manage')} />
             ) : activeMenu === 'roles' ? (
