@@ -7,8 +7,19 @@ import crypto from "crypto";
 import admin from "firebase-admin";
 import nodemailer from "nodemailer";
 import { GoogleGenAI } from "@google/genai";
+import { fileURLToPath } from "url";
 
+// App root: the directory this file lives in. Passenger-style runners don't
+// guarantee cwd == app root, so paths are anchored here instead of process.cwd().
+const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+// Load .env from the working directory AND from the app root.
 dotenv.config({ override: true });
+try {
+  dotenv.config({ override: true, path: path.join(APP_ROOT, ".env") });
+} catch {
+  // import.meta.url unavailable (bundled as CJS) — cwd load already attempted
+}
 
 try {
   // Prefer the FIREBASE_SERVICE_ACCOUNT env var (raw JSON) so the private key
@@ -16,7 +27,7 @@ try {
   const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT
     ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)
     : JSON.parse(
-        fs.readFileSync(path.join(process.cwd(), "serviceAccountKey.json"), "utf-8")
+        fs.readFileSync(path.join(APP_ROOT, "serviceAccountKey.json"), "utf-8")
       );
   if (!admin.apps.length) {
     admin.initializeApp({
@@ -30,7 +41,7 @@ try {
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 // Ensure uploads directory exists (use /tmp/uploads on Vercel's read-only filesystem)
-const BUNDLED_UPLOADS_DIR = path.join(process.cwd(), "uploads");
+const BUNDLED_UPLOADS_DIR = path.join(APP_ROOT, "uploads");
 const UPLOADS_DIR = IS_VERCEL ? path.join("/tmp", "uploads") : BUNDLED_UPLOADS_DIR;
 try {
   if (!fs.existsSync(UPLOADS_DIR)) {
@@ -2640,7 +2651,12 @@ export async function createApp() {
 
   // List Caregivers
   app.get("/api/caregivers", async (req, res) => {
-    const { pincode, city, district, address, lat, lng, trashed, includeInactive } = req.query;
+    const { pincode, city, district, address, lat, lng, trashed, includeInactive, dist_lat, dist_lng } = req.query;
+    // Distance coordinates: dist_lat/dist_lng (the user's CURRENT location)
+    // override lat/lng (the browsed area) for the distance_km calculation only.
+    const dLat = parseFloat(((dist_lat ?? lat) as string) || '');
+    const dLng = parseFloat(((dist_lng ?? lng) as string) || '');
+    const hasDist = Number.isFinite(dLat) && Number.isFinite(dLng);
     const showTrashed = trashed === 'true';
     const allowInactive = includeInactive === 'true';
     try {
@@ -2661,10 +2677,10 @@ export async function createApp() {
           mp.business_name as mortuary_business_name, mp.banner_photo as mortuary_banner,
           (SELECT GROUP_CONCAT(DISTINCT s2.name SEPARATOR ', ') FROM md_caregiver_specialities cs2 JOIN md_specialities s2 ON cs2.speciality_id = s2.id WHERE cs2.caregiver_id = c.id) AS specializations,
           (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services
-          ${lat && lng ? `, MIN(6371 * acos(
-            cos(radians(${parseFloat(lat as string)})) * cos(radians(IFNULL(cl.latitude, ${parseFloat(lat as string)}))) * 
-            cos(radians(IFNULL(cl.longitude, ${parseFloat(lng as string)})) - radians(${parseFloat(lng as string)})) + 
-            sin(radians(${parseFloat(lat as string)})) * sin(radians(IFNULL(cl.latitude, ${parseFloat(lat as string)})))
+          ${hasDist ? `, MIN(6371 * acos(
+            cos(radians(${dLat})) * cos(radians(IFNULL(cl.latitude, ${dLat}))) * 
+            cos(radians(IFNULL(cl.longitude, ${dLng})) - radians(${dLng})) + 
+            sin(radians(${dLat})) * sin(radians(IFNULL(cl.latitude, ${dLat})))
           )) AS distance_km` : ''}
         FROM md_caregivers c
         JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id
@@ -2686,9 +2702,10 @@ export async function createApp() {
         conditions.push("ct.is_deleted = 0");
       }
 
-      if (lat && lng) {
+      if (hasDist || (lat && lng)) {
         query += ` LEFT JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id `;
-      } else if (pincode || city || district || address) {
+      }
+      if (!(lat && lng)) {
         if (pincode) {
            conditions.push("cl.pincode = ?");
            params.push(pincode);
@@ -2702,7 +2719,9 @@ export async function createApp() {
            conditions.push("cl.address LIKE ?");
            params.push(`%${address}%`);
         }
-        query += ` JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id `;
+        if ((pincode || city || district || address) && !hasDist) {
+          query += ` JOIN md_caregiver_locations cl ON c.id = cl.caregiver_id `;
+        }
       }
       
       if (conditions.length > 0) {
@@ -3504,7 +3523,12 @@ export async function createApp() {
   });
 
   app.get("/api/search/unified", async (req, res) => {
-    const { pincode, city, district, address, category_id, lat, lng } = req.query;
+    const { pincode, city, district, address, category_id, lat, lng, dist_lat, dist_lng } = req.query;
+    // Distance coordinates: dist_lat/dist_lng (the user's CURRENT location)
+    // override lat/lng (the browsed area) for the distance_km calculation only.
+    const dLat = parseFloat(((dist_lat ?? lat) as string) || '');
+    const dLng = parseFloat(((dist_lng ?? lng) as string) || '');
+    const hasDist = Number.isFinite(dLat) && Number.isFinite(dLng);
     const rawQ = String(req.query.q || "");
     const sortMode = String(req.query.sort || "relevant");
 
@@ -3546,11 +3570,11 @@ export async function createApp() {
           cl.address as location_address, cl.pincode as location_pincode, cl.city as location_city, cl.district as location_district,
           (SELECT GROUP_CONCAT(DISTINCT s2.name SEPARATOR ', ') FROM md_caregiver_specialities cs2 JOIN md_specialities s2 ON cs2.speciality_id = s2.id WHERE cs2.caregiver_id = c.id) AS specializations,
           (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services
-          ${lat && lng ? `, MIN(6371 * acos(
+          ${hasDist ? `, MIN(6371 * acos(
             LEAST(1, GREATEST(-1,
-              cos(radians(${parseFloat(lat as string)})) * cos(radians(IFNULL(cl.latitude, ${parseFloat(lat as string)}))) *
-              cos(radians(IFNULL(cl.longitude, ${parseFloat(lng as string)})) - radians(${parseFloat(lng as string)})) +
-              sin(radians(${parseFloat(lat as string)})) * sin(radians(IFNULL(cl.latitude, ${parseFloat(lat as string)}))))
+              cos(radians(${dLat})) * cos(radians(IFNULL(cl.latitude, ${dLat}))) *
+              cos(radians(IFNULL(cl.longitude, ${dLng})) - radians(${dLng})) +
+              sin(radians(${dLat})) * sin(radians(IFNULL(cl.latitude, ${dLat}))))
           ))) AS distance_km` : ''}
         FROM md_caregivers c
         JOIN md_caregiver_types ct ON c.caregiver_type_id = ct.id
@@ -5115,7 +5139,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const distPath = path.join(APP_ROOT, 'dist');
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

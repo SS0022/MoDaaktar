@@ -5,6 +5,7 @@ import { CaregiverCard, mapCaregiverForCard } from '@/src/components/molecules/C
 import { LocationPickerSheet, SelectedLocation } from '@/src/components/molecules/LocationPickerSheet';
 import { useLang } from '@/src/i18n';
 import { useBackOnline } from '@/src/hooks/useOnlineStatus';
+import { liveDistanceParams } from '@/src/hooks/useLiveCoords';
 
 export default function NearByScreen() {
   const { t } = useLang();
@@ -37,7 +38,7 @@ export default function NearByScreen() {
     try {
       setLoading(true);
 
-      const careRes = await fetch(`/api/caregivers${queryParams ? `?${queryParams}` : ''}`, {
+      const careRes = await fetch(`/api/caregivers${queryParams ? `?${queryParams}${liveDistanceParams()}` : liveDistanceParams().replace(/^&/, '?')}`, {
         signal: controller.signal
       });
       const careJson = await careRes.json();
@@ -48,7 +49,11 @@ export default function NearByScreen() {
         const mapped = careJson.data.map((c: any) =>
           mapCaregiverForCard(c, hasLocation ? t('Near selected area') : t('Odisha Network'), t)
         );
-        setCaregivers(mapped);
+        // Individual caregivers first, then the rest (stable — keeps the
+        // API's ordering within each group).
+        setCaregivers([...mapped].sort(
+          (a, b) => Number(b.is_individual === true) - Number(a.is_individual === true)
+        ));
       }
     } catch (err: any) {
       if (err?.name !== 'AbortError') {

@@ -7,6 +7,7 @@ import { cn, resolveTypeIcon, caregiverTypeIcon } from '@/src/lib/utils';
 import { useLang } from '@/src/i18n';
 import { TypewriterPlaceholder } from '@/src/components/atoms/TypewriterPlaceholder';
 import { useBackOnline } from '@/src/hooks/useOnlineStatus';
+import { liveDistanceParams } from '@/src/hooks/useLiveCoords';
 
 function resolveCategoryPalette(cat: any) {
   const name = String(cat?.name || '').toLowerCase();
@@ -306,7 +307,7 @@ export default function HomeScreen() {
       setLoading(true);
       const [catRes, careRes] = await Promise.all([
         fetch(`/api/beneficiary/categories-near-me${queryParams ? `?${queryParams}` : ''}`, { signal: controller.signal }),
-        fetch(`/api/caregivers${queryParams ? `?${queryParams}` : ''}`, { signal: controller.signal })
+        fetch(`/api/caregivers${queryParams ? `?${queryParams}${liveDistanceParams()}` : liveDistanceParams().replace(/^&/, '?')}`, { signal: controller.signal })
       ]);
       const [catJson, careJson] = await Promise.all([catRes.json(), careRes.json()]);
 
@@ -320,7 +321,11 @@ export default function HomeScreen() {
         const mapped = careJson.data.map((c: any) =>
           mapCaregiverRow(c, hasLocation ? t('Near selected area') : t('Odisha Network'))
         );
-        setCaregivers(mapped);
+        // Individual caregivers first, then the rest (stable — keeps the
+        // API's ordering within each group).
+        setCaregivers([...mapped].sort(
+          (a, b) => Number(b.is_individual === true) - Number(a.is_individual === true)
+        ));
       }
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
@@ -588,7 +593,7 @@ export default function HomeScreen() {
       {/* Caregivers Categories Grid (displays all active categories from Admin Panel) */}
       <section className="space-y-3">
         <div className="px-0.5">
-          <h3 className="font-heading text-sm font-bold text-slate-900">{t('Caregivers Categories')}</h3>
+          <h3 className="font-heading text-sm font-bold text-slate-900">{t('Caregiver Type')}</h3>
           <p className="text-2xs text-slate-500">{t('Tap a category to explore available providers')}</p>
         </div>
 
@@ -627,7 +632,12 @@ export default function HomeScreen() {
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-stretch">
                 {[...caregivers]
-                  .sort((a, b) => (Number(b.avg_rating || 0) - Number(a.avg_rating || 0)) || (Number(b.isVerified) - Number(a.isVerified)))
+                  .sort((a, b) =>
+                    // Individual caregivers first, then by rating, then verified
+                    (Number(b.is_individual === true) - Number(a.is_individual === true)) ||
+                    (Number(b.avg_rating || 0) - Number(a.avg_rating || 0)) ||
+                    (Number(b.isVerified) - Number(a.isVerified))
+                  )
                   .slice(0, 5)
                   .map((cg) => (
                     <CaregiverCard key={cg.id} caregiver={cg} />

@@ -2,11 +2,12 @@ import { ArrowLeft, Search, MapPin, ChevronDown, X } from 'lucide-react';
 import { CaregiverCard, mapCaregiverForCard } from '@/src/components/molecules/CaregiverCard';
 import { LocationPickerSheet, SelectedLocation } from '@/src/components/molecules/LocationPickerSheet';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import Pagination, { ITEMS_PER_PAGE } from '@/src/components/molecules/Pagination';
 import { cn } from '@/src/lib/utils';
 import { useLang } from '@/src/i18n';
 import { useBackOnline } from '@/src/hooks/useOnlineStatus';
+import { liveDistanceParams } from '@/src/hooks/useLiveCoords';
 import { TypewriterPlaceholder } from '@/src/components/atoms/TypewriterPlaceholder';
 
 export default function ListingScreen() {
@@ -27,6 +28,7 @@ export default function ListingScreen() {
   const sortByRef = useRef(sortBy);
   sortByRef.current = sortBy;
   const nearMeGeoTriedRef = useRef(false);
+  const chipsRowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => () => {
     fetchAbortRef.current?.abort();
@@ -40,6 +42,46 @@ export default function ListingScreen() {
       })
       .catch(() => { });
   }, []);
+
+  // Keep the active category chip visible: center it in the row whenever the
+  // category changes (deep links to /listing/:id can land on an off-screen
+  // chip). Measured with getBoundingClientRect against the row itself, after
+  // layout, so positioned ancestors and late font loads can't skew it. The
+  // row is the only thing scrolled — the page never jumps vertically.
+  const chipsScrolledOnceRef = useRef(false);
+  useLayoutEffect(() => {
+    const row = chipsRowRef.current;
+    if (!row || caregiverTypes.length === 0) return;
+
+    const centerActiveChip = (behavior: ScrollBehavior) => {
+      const active = row.querySelector<HTMLElement>('[aria-current="true"]');
+      if (!active) return;
+      const rowRect = row.getBoundingClientRect();
+      const activeRect = active.getBoundingClientRect();
+      // Already fully inside the row — nothing to do.
+      if (activeRect.left >= rowRect.left && activeRect.right <= rowRect.right) return;
+      const delta = (activeRect.left + activeRect.width / 2) - (rowRect.left + rowRect.width / 2);
+      row.scrollTo({ left: Math.max(0, row.scrollLeft + delta), behavior });
+    };
+
+    // First paint after load: jump instantly (no visible slide-in).
+    // Later category switches: animate.
+    const behavior: ScrollBehavior = chipsScrolledOnceRef.current ? 'smooth' : 'auto';
+    chipsScrolledOnceRef.current = true;
+
+    let cancelled = false;
+    const raf = requestAnimationFrame(() => {
+      if (!cancelled) centerActiveChip(behavior);
+    });
+    // Chip widths shift once webfonts arrive; re-check after fonts settle.
+    document.fonts?.ready.then(() => {
+      if (!cancelled) centerActiveChip('auto');
+    }).catch(() => { });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [categoryId, caregiverTypes.length]);
 
   const fetchListings = (
     overrideLoc?: { value: string; type: string; name: string; lng?: string }
@@ -112,6 +154,11 @@ export default function ListingScreen() {
       url += `&${locType}=${encodeURIComponent(locValue)}`;
     }
 
+    // Distance is always measured from the user's CURRENT location:
+    // append the live GPS coordinates for the server's distance_km
+    // calculation without changing the area filter.
+    url += liveDistanceParams();
+
     const isLocationFiltered = locType === 'lat'
       ? Boolean(locValue && locLng)
       : Boolean(locValue && locType && locType !== 'all');
@@ -142,7 +189,11 @@ export default function ListingScreen() {
               t
             )
           );
-          setCaregivers(mapped);
+          // Search rule: a query that mentions "doctor"/"doctors" (e.g.
+          // "cardiology doctor near me") asks for a person, not a business —
+          // show individual caregivers only.
+          const wantsDoctorsOnly = /\bdoctors?\b/i.test(q);
+          setCaregivers(wantsDoctorsOnly ? mapped.filter((cg) => cg.is_individual === true) : mapped);
         } else {
           setCaregivers([]);
         }
@@ -287,9 +338,10 @@ export default function ListingScreen() {
 
         {/* Category Filter Chips */}
         {caregiverTypes.length > 0 && (
-          <div className="flex items-center gap-2 overflow-x-auto touch-pan-x pb-0.5 no-scrollbar mt-3">
+          <div ref={chipsRowRef} className="flex items-center gap-2 overflow-x-auto h-scroll pb-0.5 no-scrollbar mt-3">
             <button
               type="button"
+              aria-current={!categoryId ? 'true' : undefined}
               onClick={() => navigate(`/listing${routerLocation.search}`)}
               className={cn(
                 "min-h-[44px] px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap border transition-colors shrink-0 inline-flex items-center",
@@ -304,6 +356,7 @@ export default function ListingScreen() {
               <button
                 key={ct.id}
                 type="button"
+                aria-current={String(categoryId) === String(ct.id) ? 'true' : undefined}
                 onClick={() => navigate(`/listing/${ct.id}${routerLocation.search}`)}
                 className={cn(
                   "min-h-[44px] px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap border transition-colors shrink-0 inline-flex items-center",

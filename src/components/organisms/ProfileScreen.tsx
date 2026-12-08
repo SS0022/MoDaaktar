@@ -14,6 +14,7 @@ import { useState, useEffect, useId, FormEvent } from 'react';
 import { Share } from '@capacitor/share';
 import { useLang } from '@/src/i18n';
 import { useBackOnline } from '@/src/hooks/useOnlineStatus';
+import { useLiveCoords } from '@/src/hooks/useLiveCoords';
 import { lockBodyScroll, unlockBodyScroll } from '@/src/lib/scrollLock';
 
 const WEEKDAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -186,29 +187,25 @@ export default function ProfileScreen() {
   const [reloadTick, setReloadTick] = useState(0);
   useBackOnline(() => setReloadTick(t => t + 1));
 
-  // User's coordinates for per-location distance ("You are X km away")
-  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
-  useEffect(() => {
-    const savedType = localStorage.getItem('user_location_type');
-    const savedValue = localStorage.getItem('user_location_value');
-    const savedLng = localStorage.getItem('user_location_lng');
-    if (savedType === 'lat' && savedValue && savedLng) {
-      const lat = Number(savedValue);
-      const lng = Number(savedLng);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        setUserCoords({ lat, lng });
-        return;
+  // User's coordinates for per-location distance ("You are X km away") —
+  // always the CURRENT location: a fresh GPS fix when available (the shared
+  // hook starts from the last persisted fix and re-measures), with the saved
+  // picker coordinates only as fallback if permission is denied.
+  const liveCoords = useLiveCoords();
+  const [savedCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    try {
+      const savedType = localStorage.getItem('user_location_type');
+      const savedValue = localStorage.getItem('user_location_value');
+      const savedLng = localStorage.getItem('user_location_lng');
+      if (savedType === 'lat' && savedValue && savedLng) {
+        const lat = Number(savedValue);
+        const lng = Number(savedLng);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
       }
-    }
-    // No saved coordinates — ask the browser silently once
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-        () => { /* permission denied / unavailable — no distance shown */ },
-        { timeout: 8000, enableHighAccuracy: true }
-      );
-    }
-  }, []);
+    } catch { /* storage unavailable */ }
+    return null;
+  });
+  const userCoords = liveCoords ?? savedCoords;
   const [toast, setToast] = useState<ToastState | null>(null);
   const [bannerError, setBannerError] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
