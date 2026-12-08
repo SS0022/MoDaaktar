@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caregiver Details Mobile — Option A: Guided Flow</title>
+<style>
+  :root {
+    --primary: #0B4D8F; --primary-soft: #EAF2FB; --ink: #0F172A; --sub: #64748B;
+    --line: #E2E8F0; --green: #10B981; --amber-bg: #FFFBEB; --rose: #E11D48; --orange: #F97316;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #E2E8F0; min-height: 100vh; display: flex; gap: 28px; align-items: flex-start; justify-content: center; padding: 32px; flex-wrap: wrap; }
+
+  /* Phone frame */
+  .phone { width: 390px; background: #F8FAFC; border-radius: 36px; border: 10px solid #0F172A; overflow: hidden; box-shadow: 0 24px 60px rgba(15,23,42,.35); position: relative; }
+  .screen { height: 760px; overflow-y: auto; padding-bottom: 92px; scrollbar-width: none; }
+  .screen::-webkit-scrollbar { display: none; }
+
+  .topbar { position: sticky; top: 0; z-index: 6; background: rgba(255,255,255,.95); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+  .back { width: 34px; height: 34px; border-radius: 10px; background: #F1F5F9; display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  .topbar b { font-size: 14px; }
+
+  /* Hero */
+  .hero { background: #fff; padding: 16px; border-bottom: 1px solid var(--line); }
+  .idrow { display: flex; gap: 12px; align-items: center; }
+  .avatar { width: 64px; height: 64px; border-radius: 18px; background: #E2E8F0; display: flex; align-items: center; justify-content: center; font-weight: 800; color: var(--primary); font-size: 22px; flex-shrink: 0; }
+  .name { font-size: 17px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; }
+  .verified { display: inline-block; margin-top: 4px; background: #ECFDF5; color: #047857; font-size: 10.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; }
+  .valueprop { color: var(--sub); font-size: 12.5px; margin-top: 8px; }
+  .facts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .fact { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 11.5px; font-weight: 700; background: #fff; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; }
+  .d-green { background: var(--green); } .d-orange { background: var(--orange); } .d-blue { background: var(--primary); } .d-gray { background: #94A3B8; }
+
+  /* Sticky bottom CTA — the one action zone */
+  .ctabar { position: absolute; bottom: 10px; left: 10px; right: 10px; display: flex; gap: 8px; background: rgba(255,255,255,.95); backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 18px; padding: 8px; box-shadow: 0 12px 32px rgba(15,23,42,.22); z-index: 6; }
+  .cta { flex: 1; display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 12px; font-weight: 800; font-size: 13px; text-decoration: none; }
+  .cta.primary { background: var(--primary); color: #fff; flex: 1.5; }
+  .cta.ghost { background: #F1F5F9; color: var(--primary); }
+
+  /* Section system */
+  .section { padding: 18px 16px 0; }
+  .eyebrow { display: flex; align-items: center; gap: 8px; font-size: 10px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--primary); margin-bottom: 5px; }
+  .num { width: 18px; height: 18px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); display: inline-flex; align-items: center; justify-content: center; font-size: 10px; }
+  .section h2 { font-size: 15.5px; font-weight: 800; margin-bottom: 10px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
+  .glance { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .gi { display: flex; gap: 9px; align-items: flex-start; }
+  .gi-icon { width: 32px; height: 32px; border-radius: 10px; background: var(--primary-soft); display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; }
+  .gi b { display: block; font-size: 11.5px; line-height: 1.25; }
+  .gi span { font-size: 10.5px; color: var(--sub); }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; }
+  .chip { background: var(--primary-soft); color: var(--primary); font-size: 11.5px; font-weight: 700; padding: 6px 12px; border-radius: 999px; }
+  .card.hot { border: 2px solid var(--primary); box-shadow: 0 6px 20px rgba(11,77,143,.10); }
+  .hot-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .hot-head b { font-size: 13px; }
+  .pill { font-size: 10.5px; font-weight: 800; padding: 4px 10px; border-radius: 999px; background: #ECFDF5; color: #047857; }
+  .hours .row { display: flex; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px dashed #F1F5F9; }
+  .hours .row:last-child { border: 0; }
+  .hours .row span:last-child { font-weight: 700; color: #334155; }
+  .addr { font-size: 12px; color: #334155; background: #F8FAFC; border-radius: 10px; padding: 9px 11px; margin-top: 10px; }
+  .review { border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; margin-top: 8px; background: #F8FAFC; }
+  .review .head { display: flex; justify-content: space-between; font-size: 12px; }
+  .heart { color: var(--green); font-weight: 800; }
+  .review p { font-size: 11.5px; color: #334155; margin-top: 3px; }
+
+  /* Annotations */
+  .notes { width: 300px; display: flex; flex-direction: column; gap: 12px; }
+  .notes h1 { font-size: 17px; }
+  .notes p, .notes li { font-size: 13px; color: #334155; line-height: 1.55; }
+  .note { background: #FEFCE8; border: 1px dashed #FACC15; color: #713F12; font-size: 12.5px; border-radius: 12px; padding: 10px 14px; }
+  .notes ul { padding-left: 18px; }
+</style>
+</head>
+<body>
+
+<div class="notes">
+  <h1>Option A — Guided Flow (mobile)</h1>
+  <p>One long, numbered storyline. Every section announces itself, the eye always knows what's next.</p>
+  <ul>
+    <li><b>Hero answers "who"</b> in one glance: name, verified, one-line value prop, 4 fact chips.</li>
+    <li><b>Sticky bottom action bar</b> — Book / Call / WhatsApp always reachable; the page's job is booking.</li>
+    <li><b>Numbered eyebrows</b> (1 Overview → 5 Reviews) give a sense of position and progress.</li>
+    <li><b>"At a glance" 2×2 grid</b> answers what / where / when / cost before any detail.</li>
+    <li><b>Location &amp; hours is visually promoted</b> (blue border, "Open now") — it's the conversion step.</li>
+    <li>Reviews come <b>last</b>: social proof after the decision is framed.</li>
+  </ul>
+  <div class="note">Best if: you want minimal dev effort — it's a re-sequencing and restyling of today's sections, no tabs or rails.</div>
+</div>
+
+<div class="phone">
+  <div class="screen">
+    <div class="topbar"><div class="back">←</div><b>Dr. Priyabrata Singh</b></div>
+
+    <div class="hero">
+      <div class="idrow">
+        <div class="avatar">PS</div>
+        <div>
+          <div class="name">Prof. Dr. Priyabrata Singh</div>
+          <span class="verified">✓ Verified</span>
+        </div>
+      </div>
+      <p class="valueprop">Cardiologist · Bhubaneswar · English, Hindi, Odia</p>
+      <div class="facts">
+        <span class="fact"><span class="dot d-green"></span> 4.5 (12 hearts)</span>
+        <span class="fact"><span class="dot d-blue"></span> 5+ yrs experience</span>
+        <span class="fact"><span class="dot d-orange"></span> Open all week</span>
+        <span class="fact"><span class="dot d-gray"></span> ~15 min response</span>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="eyebrow"><span class="num">1</span> Overview</div>
+      <h2>At a glance</h2>
+      <div class="card glance">
+        <div class="gi"><div class="gi-icon">🏥</div><div><b>Cardiology &amp; diagnostics</b><span>ECG · Echo · TMT</span></div></div>
+        <div class="gi"><div class="gi-icon">📍</div><div><b>Saheed Nagar, BBSR</b><span>1 location</span></div></div>
+        <div class="gi"><div class="gi-icon">🕗</div><div><b>Mon–Sun 9:00–20:00</b><span>Walk-in accepted</span></div></div>
+        <div class="gi"><div class="gi-icon">💳</div><div><b>~₹300 consult</b><span>Cash · UPI · Card</span></div></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="eyebrow"><span class="num">2</span> About</div>
+      <h2>About</h2>
+      <div class="card" style="font-size:12.5px; line-height:1.65; color:#334155">
+        Senior cardiologist with 5+ years of experience in preventive and interventional cardiology. Specialises in ECG, Echo and TMT diagnostics with same-day reports.
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="eyebrow"><span class="num">3</span> Expertise</div>
+      <h2>Specialities</h2>
+      <div class="card">
+        <div class="chips">
+          <span class="chip">Cardiology</span><span class="chip">Hypertension</span>
+          <span class="chip">ECG</span><span class="chip">Echo</span><span class="chip">TMT</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="eyebrow"><span class="num">4</span> Visit</div>
+      <h2>Location &amp; hours</h2>
+      <div class="card hot">
+        <div class="hot-head"><b>Main Clinic — Saheed Nagar</b><span class="pill">● Open now</span></div>
+        <div class="hours">
+          <div class="row"><span>Mon – Sat</span><span>9:00–13:00 · 17:00–20:00</span></div>
+          <div class="row"><span>Sunday</span><span>9:00–13:00</span></div>
+        </div>
+        <div class="addr">📍 Plot 214, Saheed Nagar, Bhubaneswar 751007 · <b style="color:var(--primary)">Directions</b></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="eyebrow"><span class="num">5</span> Social proof</div>
+      <h2>What patients say <span style="color:var(--sub);font-weight:600;font-size:12px">· 12</span></h2>
+      <div class="review"><div class="head"><b>Ramesh Kumar</b><span class="heart">♥ 4 · 8 Dec</span></div><p>Very helpful and clear guidance.</p></div>
+      <div class="review"><div class="head"><b>Namita Dash</b><span class="heart">♥ 5 · 2 Dec</span></div><p>Nice</p></div>
+    </div>
+  </div>
+
+  <div class="ctabar">
+    <a class="cta primary" href="#">📅 Book</a>
+    <a class="cta ghost" href="#">📞 Call</a>
+    <a class="cta ghost" href="#">💬</a>
+  </div>
+</div>
+
+</body>
+</html>

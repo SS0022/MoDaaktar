@@ -108,10 +108,14 @@
 }
 
 /* Mobile & PWA Touch Accessibility + Desktop Touch Cursor */
+/* `manipulation` = pan-x + pan-y + pinch-zoom, no double-tap zoom delay.
+   The effective touch-action is intersected along the whole ancestor chain,
+   so `pan-y` here would veto horizontal panning for every nested scroller
+   (category chips, carousels) below this element. */
 .front-app-shell {
   -webkit-tap-highlight-color: transparent;
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-y;
+  touch-action: manipulation;
 }
 
 .front-app-shell button,
@@ -119,11 +123,53 @@
 .front-app-shell select,
 .front-app-shell [role="button"],
 .front-app-shell [role="switch"] {
-  touch-action: pan-y;
+  touch-action: manipulation;
+}
+
+/* Horizontal scroll rows (category chips, etc.). A touch starting on a child
+   button/link inherits that child's touch-action, and pan-y alone cancels the
+   row's pan-x — so the row can't be dragged. pan-x pan-y lets horizontal
+   drags scroll the row and vertical drags scroll the page. Scrollbar stays
+   hidden on every platform. */
+.h-scroll {
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.h-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.front-app-shell .h-scroll button,
+.front-app-shell .h-scroll a,
+.front-app-shell .h-scroll [role="button"],
+.front-app-shell .h-scroll [role="switch"] {
+  touch-action: pan-x pan-y;
 }
 
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Best-rated caregivers (4+ hearts): the heart in the rating pill pulses */
+@keyframes heart-pulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.3);
+  }
+}
+
+.heart-pulse {
+  animation: heart-pulse 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heart-pulse {
+    animation: none;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {

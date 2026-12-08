@@ -22,6 +22,7 @@ import BeneficiaryProfile from '@/src/components/organisms/BeneficiaryProfile';
 import CaregiverProfile from '@/src/components/organisms/CaregiverProfile';
 import { OrgProvider, useOrg } from '@/src/contexts/OrgContext';
 import { LangProvider } from '@/src/i18n';
+import { useLiveLocationPrompt } from '@/src/hooks/useLiveLocationPrompt';
 import PreloaderScreen from '@/src/components/atoms/Preloader';
 import { NotFoundPage, ServerErrorPage } from '@/src/components/organisms/ErrorPages';
 
@@ -67,6 +68,9 @@ function OrgSettingsGate({ children }: { children: ReactNode }) {
 }
 
 export default function App() {
+  // Ask for live location on every access, before any screen mounts.
+  useLiveLocationPrompt();
+
   return (
     <Router>
       <OrgProvider>

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caregiver Details — Option A: Guided Flow</title>
+<style>
+  :root {
+    --primary: #0B4D8F;
+    --primary-soft: #EAF2FB;
+    --ink: #0F172A;
+    --sub: #64748B;
+    --line: #E2E8F0;
+    --green: #10B981;
+    --amber-bg: #FFFBEB;
+    --rose: #E11D48;
+    --orange: #F97316;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #F8FAFC; color: var(--ink); }
+  .page { max-width: 1100px; margin: 0 auto; padding: 0 24px 64px; }
+
+  /* Top bar */
+  .topbar { display: flex; align-items: center; gap: 12px; padding: 14px 0; font-size: 13px; color: var(--sub); }
+  .back { display: inline-flex; align-items: center; gap: 6px; color: var(--primary); font-weight: 700; text-decoration: none; }
+
+  /* HERO — one glanceable identity block */
+  .hero { background: #fff; border: 1px solid var(--line); border-radius: 24px; overflow: hidden; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+  .hero-banner { height: 130px; background: linear-gradient(120deg, #0B4D8F 0%, #2DD4BF 130%); position: relative; }
+  .hero-body { display: flex; gap: 20px; padding: 0 28px 24px; margin-top: -44px; align-items: flex-start; flex-wrap: wrap; }
+  .avatar { width: 96px; height: 96px; border-radius: 24px; background: #E2E8F0; border: 4px solid #fff; display: flex; align-items: center; justify-content: center; font-size: 30px; font-weight: 800; color: var(--primary); flex-shrink: 0; }
+  .hero-main { flex: 1; min-width: 260px; padding-top: 48px; }
+  .name-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .name { font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+  .verified { display: inline-flex; align-items: center; gap: 4px; background: #ECFDF5; color: #047857; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; }
+  .valueprop { color: var(--sub); font-size: 14px; margin-top: 6px; }
+  .facts { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+  .fact { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; font-size: 12.5px; font-weight: 700; background: #fff; }
+  .fact .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .fact.green .dot { background: var(--green); }
+  .fact.orange .dot { background: var(--orange); }
+  .fact.blue .dot { background: var(--primary); }
+
+  /* CTA bar — the ONE primary action, always visible */
+  .ctabar { position: sticky; top: 12px; z-index: 5; margin: 18px 0 26px; display: flex; gap: 10px; background: rgba(255,255,255,.92); backdrop-filter: blur(8px); border: 1px solid var(--line); border-radius: 16px; padding: 10px; box-shadow: 0 8px 24px rgba(15,23,42,.08); }
+  .cta { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; height: 46px; border-radius: 12px; font-weight: 800; font-size: 14px; text-decoration: none; }
+  .cta.primary { background: var(--primary); color: #fff; flex: 1.6; }
+  .cta.ghost { background: #fff; color: var(--primary); border: 1px solid var(--line); }
+
+  /* Section system — every section introduces itself */
+  .section { margin-bottom: 22px; }
+  .eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--primary); display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .eyebrow .num { width: 20px; height: 20px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
+  .section h2 { font-size: 17px; font-weight: 800; margin-bottom: 4px; }
+  .section .lede { font-size: 13px; color: var(--sub); margin-bottom: 14px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 20px; }
+
+  /* At a glance */
+  .glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  .glance-item { display: flex; gap: 12px; align-items: flex-start; }
+  .glance-icon { width: 38px; height: 38px; border-radius: 12px; background: var(--primary-soft); display: flex; align-items: center; justify-content: center; font-size: 16px; flex-shrink: 0; }
+  .glance-item b { display: block; font-size: 13.5px; }
+  .glance-item span { font-size: 12px; color: var(--sub); }
+
+  /* Chips */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { background: var(--primary-soft); color: var(--primary); font-size: 12.5px; font-weight: 700; padding: 7px 14px; border-radius: 999px; }
+  .chip.plain { background: #F1F5F9; color: #475569; }
+
+  /* Location & hours — the highlighted card */
+  .card.hot { border: 2px solid var(--primary); box-shadow: 0 8px 28px rgba(11,77,143,.10); }
+  .hot-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .pill { font-size: 11.5px; font-weight: 800; padding: 5px 12px; border-radius: 999px; }
+  .pill.open { background: #ECFDF5; color: #047857; }
+  .hours { display: grid; grid-template-columns: 130px 1fr; row-gap: 8px; font-size: 13px; }
+  .hours .day { font-weight: 700; }
+  .slot { background: #F1F5F9; border-radius: 8px; padding: 3px 10px; display: inline-block; margin-right: 6px; font-weight: 600; color: #334155; }
+  .addr { display: flex; gap: 10px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); margin-top: 14px; font-size: 13.5px; color: #334155; }
+
+  /* Reviews */
+  .review { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin-top: 10px; background: #F8FAFC; }
+  .review .head { display: flex; justify-content: space-between; font-size: 13px; }
+  .heart { color: var(--green); font-weight: 800; }
+
+  .note { background: #FEFCE8; border: 1px dashed #FACC15; color: #713F12; font-size: 12px; border-radius: 12px; padding: 10px 14px; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="topbar">
+    <a class="back" href="#">← Back</a>
+    <span>Home / Cardiology / <b style="color:var(--ink)">Dr. Priyabrata Singh</b></span>
+  </div>
+
+  <!-- 1. HERO: who this is + the 4 facts that matter -->
+  <div class="hero">
+    <div class="hero-banner"></div>
+    <div class="hero-body">
+      <div class="avatar">PS</div>
+      <div class="hero-main">
+        <div class="name-row">
+          <span class="name">Prof. Dr. Priyabrata Singh</span>
+          <span class="verified">✓ Verified</span>
+        </div>
+        <p class="valueprop">Cardiologist · 5+ yrs experience · Bhubaneswar</p>
+        <div class="facts">
+          <span class="fact green"><span class="dot"></span> 4.5 (12 hearts)</span>
+          <span class="fact blue"><span class="dot"></span> 5+ yrs experience</span>
+          <span class="fact orange"><span class="dot"></span> Open all week</span>
+          <span class="fact plain" style="border:1px solid var(--line)"><span class="dot" style="background:#94A3B8"></span> Responds in ~15 min</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. ONE sticky action bar: the page's job is "get you to book" -->
+  <div class="ctabar">
+    <a class="cta primary" href="#">📅 Book Appointment</a>
+    <a class="cta ghost" href="#">📞 Call</a>
+    <a class="cta ghost" href="#">💬 WhatsApp</a>
+    <a class="cta ghost" href="#">↗ Share</a>
+  </div>
+  <p class="note">Why: actions live in ONE always-visible bar instead of scattered — the eye always knows where to act.</p>
+
+  <!-- 3. AT A GLANCE: answers the 4 questions every visitor has -->
+  <div class="section" style="margin-top:26px">
+    <div class="eyebrow"><span class="num">1</span> Overview</div>
+    <h2>At a glance</h2>
+    <p class="lede">The four things people scan for, before reading anything else.</p>
+    <div class="card glance">
+      <div class="glance-item"><div class="glance-icon">🏥</div><div><b>Cardiology &amp; Diagnostics</b><span>Specialities offered</span></div></div>
+      <div class="glance-item"><div class="glance-icon">📍</div><div><b>Saheed Nagar, Bhubaneswar</b><span>1 location · home visits: no</span></div></div>
+      <div class="glance-item"><div class="glance-icon">🕗</div><div><b>Mon–Sun, 9:00–20:00</b><span>Walk-in + appointment</span></div></div>
+      <div class="glance-item"><div class="glance-icon">💳</div><div><b>₹300 consultation</b><span>Cash, UPI, cards</span></div></div>
+    </div>
+  </div>
+
+  <!-- 4. ABOUT -->
+  <div class="section">
+    <div class="eyebrow"><span class="num">2</span> About</div>
+    <h2>Dr. Priyabrata Singh</h2>
+    <p class="lede">Short intro — 3 lines maximum, full profile below the fold.</p>
+    <div class="card" style="font-size:14px; line-height:1.65; color:#334155">
+      Senior cardiologist with 5+ years of experience in preventive and interventional cardiology.
+      Specialises in ECG, Echo and TMT diagnostics with same-day reports. Consults in English, Hindi and Odia.
+    </div>
+  </div>
+
+  <!-- 5. SPECIALITIES -->
+  <div class="section">
+    <div class="eyebrow"><span class="num">3</span> Expertise</div>
+    <h2>Specialities</h2>
+    <div class="card">
+      <div class="chips">
+        <span class="chip">Cardiology</span>
+        <span class="chip">Hypertension</span>
+        <span class="chip">ECG</span>
+        <span class="chip">Echocardiography</span>
+        <span class="chip">TMT</span>
+        <span class="chip">Heart Failure Care</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. LOCATION & HOURS — visually promoted, it's the conversion step -->
+  <div class="section">
+    <div class="eyebrow"><span class="num">4</span> Visit</div>
+    <h2>Location &amp; hours</h2>
+    <p class="lede">Everything needed to plan a visit, in one highlighted card.</p>
+    <div class="card hot">
+      <div class="hot-head">
+        <b style="font-size:15px">Main Clinic — Saheed Nagar</b>
+        <span class="pill open">● Open now · closes 8 pm</span>
+      </div>
+      <div class="hours">
+        <span class="day">Mon – Sat</span><span><span class="slot">9:00 – 13:00</span><span class="slot">17:00 – 20:00</span></span>
+        <span class="day">Sunday</span><span><span class="slot">9:00 – 13:00</span></span>
+      </div>
+      <div class="addr">📍 Plot 214, Saheed Nagar, Bhubaneswar, Odisha 751007 · <a href="#" style="color:var(--primary);font-weight:700">Get directions</a></div>
+    </div>
+  </div>
+
+  <!-- 7. REVIEWS last: social proof after the decision is framed -->
+  <div class="section">
+    <div class="eyebrow"><span class="num">5</span> Social proof</div>
+    <h2>What patients say <span style="color:var(--sub);font-weight:600;font-size:13px">· 12 ratings</span></h2>
+    <div class="review">
+      <div class="head"><b>Ramesh Kumar</b><span class="heart">♥ 4 · 8 Dec 2026</span></div>
+      <p style="font-size:13px;color:#334155;margin-top:4px">Very helpful and clear guidance.</p>
+    </div>
+    <div class="review">
+      <div class="head"><b>Namita Dash</b><span class="heart">♥ 5 · 2 Dec 2026</span></div>
+      <p style="font-size:13px;color:#334155;margin-top:4px">Nice</p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

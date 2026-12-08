@@ -184,6 +184,43 @@ export function WhatsAppButton({
 }
 
 /**
+ * Brand logo with a built-in fallback rule: if no logo is uploaded (or the
+ * language-specific variant is missing), render the default branded mark —
+ * a primary-colored tile with the first letter of the org name. Use this
+ * everywhere a brand logo is shown (header, footer, etc.) so the fallback
+ * behavior lives in exactly one place.
+ */
+export function BrandLogo({
+  src,
+  alt,
+  className,
+  fallbackClassName,
+}: {
+  src?: string | null;
+  alt: string;
+  className?: string;
+  fallbackClassName?: string;
+}) {
+  if (src) {
+    return <BrandAssetImage src={src} alt={alt} className={className} />;
+  }
+  return (
+    <div
+      aria-label={alt}
+      className={cn(
+        'bg-primary flex items-center justify-center shadow-sm shadow-primary/20 select-none',
+        className,
+        fallbackClassName
+      )}
+    >
+      <span className="text-white font-bold leading-none">
+        {(alt || 'M').trim().charAt(0).toUpperCase() || 'M'}
+      </span>
+    </div>
+  );
+}
+
+/**
  * Renders brand logos and animations, using `<object type="image/svg+xml">` for SVGs
  * so CSS, SMIL, and scripted SVG animations play properly while falling back to `<img>`.
  */

@@ -3,10 +3,11 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Home, Compass, MapPin, User, WifiOff, Bell, CalendarCheck, Wifi, RefreshCw } from 'lucide-react';
 import { Link, useLocation, useNavigationType } from 'react-router-dom';
 import { cn } from '@/src/lib/utils';
+import { lockBodyScroll, unlockBodyScroll } from '@/src/lib/scrollLock';
 import { useOnlineStatus } from '@/src/hooks/useOnlineStatus';
 import { useOrg } from '@/src/contexts/OrgContext';
 import { useLang } from '@/src/i18n';
-import { BrandAssetImage } from '@/src/components/atoms/Components';
+import { BrandLogo } from '@/src/components/atoms/Components';
 import { NotificationsDrawer } from '@/src/components/organisms/NotificationsDrawer';
 
 interface AppLayoutProps {
@@ -132,14 +133,13 @@ export default function AppLayout({ children }: AppLayoutProps) {
 
   useEffect(() => {
     if (!showNotifSheet) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    lockBodyScroll();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setShowNotifSheet(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      unlockBodyScroll();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [showNotifSheet]);
@@ -196,17 +196,11 @@ export default function AppLayout({ children }: AppLayoutProps) {
         )}>
           <div className="w-full max-w-[1440px] mx-auto px-4 py-3 lg:py-3.5 lg:px-8 flex items-center justify-between gap-4">
             <Link to="/home" className="flex items-center gap-2.5 min-w-0">
-              {(lang === 'od' ? (settings?.mobile_logo_or || settings?.mobile_logo) : settings?.mobile_logo) ? (
-                <BrandAssetImage
-                  src={(lang === 'od' ? (settings?.mobile_logo_or || settings?.mobile_logo) : settings?.mobile_logo) as string}
-                  alt={settings?.org_name || 'MoDaaktar'}
-                  className="w-9 h-9 lg:w-10 lg:h-10 object-contain rounded-xl shrink-0"
-                />
-              ) : (
-                <div className="w-9 h-9 lg:w-10 lg:h-10 bg-primary rounded-xl flex items-center justify-center shadow-sm shadow-primary/20 shrink-0">
-                  <span className="text-white text-base font-bold">M</span>
-                </div>
-              )}
+              <BrandLogo
+                src={(lang === 'od' ? (settings?.mobile_logo_or || settings?.mobile_logo) : settings?.mobile_logo)}
+                alt={settings?.org_name || 'MoDaaktar'}
+                className="w-9 h-9 lg:w-10 lg:h-10 object-contain rounded-xl shrink-0"
+              />
               <div className="flex flex-col min-w-0">
                 <h1 className="font-heading font-bold text-lg tracking-tight text-slate-900 leading-tight truncate">
                   {settings?.org_name || 'MoDaaktar'}
@@ -355,13 +349,27 @@ export default function AppLayout({ children }: AppLayoutProps) {
       {!isFullBleed && (
         <footer className="hidden lg:block w-full bg-white border-t border-slate-200/70 mt-auto">
           <div className="max-w-[1440px] mx-auto px-8 py-6 flex items-center justify-between gap-6 text-xs text-slate-500">
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-7 rounded-lg bg-primary text-white font-heading font-bold text-xs flex items-center justify-center">
-                M
-              </span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BrandLogo
+                src={(lang === 'od' ? (settings?.mobile_logo_or || settings?.mobile_logo) : settings?.mobile_logo)}
+                alt={settings?.org_name || 'MoDaaktar'}
+                className="w-9 h-9 object-contain rounded-lg shrink-0"
+              />
               <span className="font-heading font-bold text-slate-800">{settings?.org_name || 'MoDaaktar'}</span>
               <span className="text-slate-300">·</span>
               <span>{t('Trusted healthcare discovery across Odisha')}</span>
+              <span className="text-slate-300">·</span>
+              <a
+                href="https://isolutionindia.in"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-slate-500 hover:text-primary transition-colors"
+                title="iSolution India"
+              >
+                <span className="font-semibold">{t('Powered by')}:</span>
+                <img src="/isolution-logo.svg" alt="iSolution India" className="h-5 w-auto" />
+                <span className="font-semibold text-slate-700">iSolution India</span>
+              </a>
             </div>
             <div className="flex items-center gap-6 font-semibold">
               <Link to="/home" className="hover:text-primary transition-colors">{t('Home')}</Link>

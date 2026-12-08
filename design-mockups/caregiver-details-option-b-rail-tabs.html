@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caregiver Details — Option B: Summary Rail + Tabs</title>
+<style>
+  :root {
+    --primary: #0B4D8F; --primary-soft: #EAF2FB; --ink: #0F172A; --sub: #64748B;
+    --line: #E2E8F0; --green: #10B981; --rose: #E11D48; --orange: #F97316; --red: #EF4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #F1F5F9; color: var(--ink); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px 64px; }
+  .topbar { display: flex; align-items: center; gap: 12px; padding: 14px 0; font-size: 13px; color: var(--sub); }
+  .back { color: var(--primary); font-weight: 700; text-decoration: none; }
+
+  .layout { display: grid; grid-template-columns: 340px 1fr; gap: 22px; align-items: start; }
+
+  /* LEFT RAIL — identity + booking, pinned while content scrolls */
+  .rail { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .idcard { background: #fff; border: 1px solid var(--line); border-radius: 22px; padding: 22px; text-align: center; }
+  .avatar { width: 92px; height: 92px; border-radius: 24px; background: #E2E8F0; margin: 0 auto 14px; display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 800; color: var(--primary); }
+  .name { font-size: 19px; font-weight: 800; letter-spacing: -.01em; }
+  .verified { display: inline-block; margin-top: 8px; background: #ECFDF5; color: #047857; font-size: 11px; font-weight: 700; padding: 4px 12px; border-radius: 999px; }
+  .sub { color: var(--sub); font-size: 13px; margin-top: 6px; }
+  .heartpill { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E; font-size: 12.5px; font-weight: 800; padding: 7px 14px; border-radius: 999px; }
+
+  .bookcard { background: var(--primary); color: #fff; border-radius: 22px; padding: 20px; }
+  .bookcard h3 { font-size: 15px; font-weight: 800; }
+  .bookcard p { font-size: 12px; opacity: .85; margin: 4px 0 14px; }
+  .btn { display: flex; align-items: center; justify-content: center; height: 46px; border-radius: 12px; font-weight: 800; font-size: 14px; text-decoration: none; margin-top: 10px; }
+  .btn.light { background: #fff; color: var(--primary); }
+  .btn.outline { border: 1px solid rgba(255,255,255,.4); color: #fff; }
+
+  .contactcard { background: #fff; border: 1px solid var(--line); border-radius: 22px; padding: 18px; font-size: 13px; }
+  .contactcard .row { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #F1F5F9; }
+  .contactcard .row:last-child { border: 0; }
+  .contactcard .row span:first-child { color: var(--sub); }
+  .contactcard .row span:last-child { font-weight: 700; }
+
+  /* RIGHT — hero + tabs + panels */
+  .content { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .hero { background: #fff; border: 1px solid var(--line); border-radius: 22px; padding: 22px; }
+  .hero .crumbs { font-size: 12px; color: var(--sub); margin-bottom: 10px; }
+  .hero h1 { font-size: 22px; font-weight: 800; letter-spacing: -.02em; }
+  .hero .tags { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .tag { background: var(--primary-soft); color: var(--primary); font-size: 12px; font-weight: 700; padding: 6px 13px; border-radius: 999px; }
+  .tag.plain { background: #F1F5F9; color: #475569; }
+
+  .tabs { display: flex; gap: 4px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 5px; position: sticky; top: 12px; z-index: 5; box-shadow: 0 6px 18px rgba(15,23,42,.06); }
+  .tab { flex: 1; text-align: center; padding: 10px 6px; border-radius: 11px; font-size: 13px; font-weight: 800; color: var(--sub); text-decoration: none; }
+  .tab.active { background: var(--primary); color: #fff; }
+  .tab .count { background: rgba(255,255,255,.25); border-radius: 999px; padding: 1px 7px; font-size: 11px; margin-left: 5px; }
+  .tab:not(.active) .count { background: #F1F5F9; }
+
+  .panel { background: #fff; border: 1px solid var(--line); border-radius: 22px; padding: 22px; }
+  .panel > h2 { font-size: 16px; font-weight: 800; margin-bottom: 4px; }
+  .panel > .lede { font-size: 12.5px; color: var(--sub); margin-bottom: 14px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .mini { border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  .mini b { font-size: 13.5px; display: block; }
+  .mini span { font-size: 12px; color: var(--sub); }
+  .svc { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #F1F5F9; font-size: 13.5px; }
+  .svc:last-child { border: 0; }
+  .svc .price { color: var(--primary); font-weight: 800; }
+  .review { border: 1px solid var(--line); border-radius: 14px; padding: 13px 15px; margin-top: 10px; background: #F8FAFC; }
+  .review .head { display: flex; justify-content: space-between; font-size: 13px; }
+  .heart { font-weight: 800; }
+  .breakdown { display: grid; gap: 6px; margin: 12px 0; }
+  .brow { display: grid; grid-template-columns: 14px 1fr 24px; gap: 8px; align-items: center; font-size: 12px; font-weight: 700; color: var(--sub); }
+  .bar { height: 7px; border-radius: 99px; background: #F1F5F9; overflow: hidden; }
+  .bar i { display: block; height: 100%; }
+  .note { background: #FEFCE8; border: 1px dashed #FACC15; color: #713F12; font-size: 12px; border-radius: 12px; padding: 10px 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <a class="back" href="#">← Back</a>
+    <span>Home / Cardiology / <b style="color:var(--ink)">Dr. Priyabrata Singh</b></span>
+  </div>
+
+  <div class="layout">
+    <!-- LEFT: identity + conversion, always visible -->
+    <aside class="rail">
+      <div class="idcard">
+        <div class="avatar">PS</div>
+        <div class="name">Prof. Dr. Priyabrata Singh</div>
+        <span class="verified">✓ Verified</span>
+        <p class="sub">Cardiologist · 5+ yrs · Bhubaneswar</p>
+        <span class="heartpill">♥ 4.5 (12)</span>
+      </div>
+
+      <div class="bookcard">
+        <h3>Book an appointment</h3>
+        <p>Mon–Sun · 9:00–20:00 · ~₹300 consultation</p>
+        <a class="btn light" href="#">📅 Book Appointment</a>
+        <a class="btn outline" href="#">💬 WhatsApp</a>
+        <a class="btn outline" href="#">📞 Call</a>
+      </div>
+
+      <div class="contactcard">
+        <div class="row"><span>Address</span><span>Saheed Nagar, BBSR</span></div>
+        <div class="row"><span>Phone</span><span>+91 98XXXXXX21</span></div>
+        <div class="row"><span>Languages</span><span>EN · HI · OR</span></div>
+        <div class="row"><span>Payments</span><span>Cash · UPI · Card</span></div>
+      </div>
+    </aside>
+
+    <!-- RIGHT: hero, then tabs that chunk the content -->
+    <main class="content">
+      <div class="hero">
+        <p class="crumbs">Cardiology · Bhubaneswar</p>
+        <h1>Cardiology consultation &amp; diagnostics with same-day reports</h1>
+        <div class="tags">
+          <span class="tag">ECG</span><span class="tag">Echo</span><span class="tag">TMT</span>
+          <span class="tag plain">Walk-in accepted</span><span class="tag plain">Home visits: No</span>
+        </div>
+      </div>
+
+      <nav class="tabs">
+        <a class="tab active" href="#">Overview</a>
+        <a class="tab" href="#">Services <span class="count">9</span></a>
+        <a class="tab" href="#">Visit <span class="count">1</span></a>
+        <a class="tab" href="#">Reviews <span class="count">12</span></a>
+      </nav>
+
+      <!-- Overview panel -->
+      <section class="panel">
+        <h2>About</h2>
+        <p class="lede">2 short paragraphs maximum — the full story lives here, not everywhere.</p>
+        <p style="font-size:14px; line-height:1.7; color:#334155">
+          Senior cardiologist with 5+ years of experience in preventive and interventional cardiology.
+          Specialises in ECG, Echo and TMT diagnostics with same-day reports.
+        </p>
+        <div class="cols" style="margin-top:16px">
+          <div class="mini"><b>✔ Verified provider</b><span>Identity &amp; credentials checked by MoDaaktar</span></div>
+          <div class="mini"><b>⏱ ~15 min response</b><span>Typical WhatsApp reply time</span></div>
+          <div class="mini"><b>🗣 Languages</b><span>English, Hindi, Odia</span></div>
+          <div class="mini"><b>🧾 Reports</b><span>Same-day digital reports</span></div>
+        </div>
+      </section>
+
+      <!-- Services panel (collapsed in real app — shown here for the mockup) -->
+      <section class="panel">
+        <h2>Services &amp; pricing</h2>
+        <p class="lede">What you can get here and what it costs — no digging.</p>
+        <div class="svc"><span>ECG</span><span class="price">₹250</span></div>
+        <div class="svc"><span>Echocardiography</span><span class="price">₹1,200</span></div>
+        <div class="svc"><span>TMT</span><span class="price">₹1,500</span></div>
+        <div class="svc"><span>Consultation</span><span class="price">₹300</span></div>
+      </section>
+
+      <!-- Reviews panel -->
+      <section class="panel">
+        <h2>Reviews <span style="color:var(--sub);font-weight:600;font-size:13px">· 12 ratings</span></h2>
+        <div class="breakdown">
+          <div class="brow"><span>♥5</span><div class="bar"><i style="width:60%;background:#10B981"></i></div><span>7</span></div>
+          <div class="brow"><span>♥4</span><div class="bar"><i style="width:40%;background:#10B981"></i></div><span>5</span></div>
+          <div class="brow"><span>♥3</span><div class="bar"><i style="width:0%"></i></div><span>0</span></div>
+          <div class="brow"><span>♥2</span><div class="bar"><i style="width:0%"></i></div><span>0</span></div>
+          <div class="brow"><span>♥1</span><div class="bar"><i style="width:0%"></i></div><span>0</span></div>
+        </div>
+        <div class="review"><div class="head"><b>Ramesh Kumar</b><span class="heart" style="color:var(--green)">♥ 4 · 8 Dec</span></div><p style="font-size:13px;color:#334155;margin-top:4px">Very helpful and clear guidance.</p></div>
+        <div class="review"><div class="head"><b>Namita Dash</b><span class="heart" style="color:var(--green)">♥ 5 · 2 Dec</span></div><p style="font-size:13px;color:#334155;margin-top:4px">Nice</p></div>
+      </section>
+    </main>
+  </div>
+
+  <p class="note" style="margin-top:18px; max-width:1180px">Why this works: the left rail answers "who + how do I book" permanently; the tabs chunk everything else into named, countable groups — you always know where you are and what's left.</p>
+</div>
+</body>
+</html>

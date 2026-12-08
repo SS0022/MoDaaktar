@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { AlertTriangle, Bell, Info, X, Zap } from 'lucide-react';
 import { cn, formatDate } from '@/src/lib/utils';
+import { lockBodyScroll, unlockBodyScroll } from '@/src/lib/scrollLock';
 
 export interface NotificationItem {
   id: number | string;
@@ -52,8 +53,7 @@ export function NotificationsDrawer({
   useEffect(() => {
     if (!open) return;
     previousFocusRef.current = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    lockBodyScroll();
 
     const focusTimer = window.setTimeout(() => {
       closeBtnRef.current?.focus();
@@ -70,7 +70,7 @@ export function NotificationsDrawer({
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = prevOverflow;
+      unlockBodyScroll();
       previousFocusRef.current?.focus?.();
     };
   }, [open]);

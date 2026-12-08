@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MapPin, Navigation, Search, X, Globe } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { lockBodyScroll, unlockBodyScroll } from '@/src/lib/scrollLock';
 
 export interface SelectedLocation {
   value: string;
@@ -69,14 +70,13 @@ export function LocationPickerSheet({
 
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    lockBodyScroll();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      unlockBodyScroll();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [open, onClose]);

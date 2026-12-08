@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caregiver Details Mobile — Variation 2 (current content, guided hierarchy)</title>
+<style>
+  :root {
+    --primary: #0B4D8F; --primary-soft: rgba(11,77,143,.08); --ink: #0F172A; --sub: #64748B;
+    --line: #E2E8F0; --green: #10B981; --success: #10B981; --rose: #E11D48;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #E2E8F0; min-height: 100vh; display: flex; gap: 28px; align-items: flex-start; justify-content: center; padding: 32px; flex-wrap: wrap; }
+
+  .phone { width: 390px; background: #F8FAFC; border-radius: 36px; border: 10px solid #0F172A; overflow: hidden; box-shadow: 0 24px 60px rgba(15,23,42,.35); position: relative; }
+  .screen { height: 780px; overflow-y: auto; padding-bottom: 96px; scrollbar-width: none; }
+  .screen::-webkit-scrollbar { display: none; }
+
+  .topbar { position: sticky; top: 0; z-index: 7; background: rgba(255,255,255,.95); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+  .back { width: 34px; height: 34px; border-radius: 10px; background: #F1F5F9; display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  .topbar b { font-size: 14px; }
+
+  /* Identity — one hero block, same data as today's identity card */
+  .hero { background: #fff; border-bottom: 1px solid var(--line); padding: 16px; }
+  .idrow { display: flex; gap: 12px; align-items: center; }
+  .avatar { width: 62px; height: 62px; border-radius: 18px; background: #E2E8F0; display: flex; align-items: center; justify-content: center; font-weight: 800; color: var(--primary); font-size: 21px; flex-shrink: 0; }
+  .name { font-size: 16.5px; font-weight: 800; letter-spacing: -.01em; line-height: 1.25; }
+  .badges { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; }
+  .b-verified { background: rgba(16,185,129,.12); color: #047857; }
+  .b-heart { background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E; }
+  .sub { color: var(--sub); font-size: 12px; margin-top: 7px; }
+  .facts { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; }
+  .fact { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 11.5px; font-weight: 700; background: #fff; color: #334155; }
+  .fact svg { flex-shrink: 0; }
+
+  /* Numbered section system — same content, clearer signposts */
+  .section { padding: 18px 16px 0; }
+  .eyebrow { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .num { width: 20px; height: 20px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); display: inline-flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 800; flex-shrink: 0; }
+  .cat { font-size: 10px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--primary); }
+  .rule { flex: 1; height: 1px; background: var(--line); }
+  .section h2 { font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 7px; margin-bottom: 10px; }
+  .section h2 svg { color: var(--primary); flex-shrink: 0; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
+  .lede { font-size: 11.5px; color: var(--sub); margin: -4px 0 10px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; }
+  .chip { background: var(--primary-soft); color: var(--primary); font-size: 11.5px; font-weight: 700; padding: 6px 12px; border-radius: 999px; }
+
+  /* Booking — promoted, same fields as the current Booking section */
+  .card.hot { border: 2px solid var(--primary); box-shadow: 0 6px 20px rgba(11,77,143,.10); }
+  .loc-addr { display: flex; gap: 10px; align-items: flex-start; }
+  .loc-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; }
+  .loc-addr p { font-size: 12.5px; font-weight: 600; color: #1E293B; line-height: 1.45; }
+  .loc-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding-left: 44px; }
+  .km { font-size: 11px; font-weight: 800; color: var(--primary); background: var(--primary-soft); padding: 4px 10px; border-radius: 999px; }
+  .route { font-size: 11.5px; font-weight: 800; color: var(--primary); border: 1px solid rgba(11,77,143,.25); background: #fff; border-radius: 10px; padding: 8px 12px; text-decoration: none; }
+  .hours { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; }
+  .hrow { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; font-size: 12px; border-bottom: 1px solid #F1F5F9; }
+  .hrow:last-child { border: 0; }
+  .hrow b { font-weight: 700; color: #1E293B; }
+  .hrow span { color: #334155; font-weight: 600; }
+  .contacts { display: flex; gap: 8px; margin-top: 12px; }
+  .contact { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 40px; border-radius: 11px; font-size: 12px; font-weight: 800; text-decoration: none; }
+  .c-phone { background: rgba(16,185,129,.12); color: #047857; }
+  .c-wa { background: rgba(37,211,102,.12); color: #128C7E; }
+  .bookbtn { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 12px; height: 44px; border-radius: 13px; background: var(--primary); color: #fff; font-size: 13px; font-weight: 800; text-decoration: none; }
+  .cond { background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E; font-size: 11px; border-radius: 10px; padding: 9px 11px; margin-top: 12px; line-height: 1.5; }
+
+  /* Rate form — identical fields to today's form */
+  .ratebox { background: #F8FAFC; border: 1px solid var(--line); border-radius: 14px; padding: 13px; }
+  .ratebox .label { font-size: 12px; font-weight: 800; margin-bottom: 8px; }
+  .hearts { display: flex; gap: 6px; margin-bottom: 10px; }
+  .hbtn { width: 42px; height: 42px; border-radius: 12px; background: #fff; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; font-size: 18px; }
+  .hbtn.on { border-color: rgba(16,185,129,.5); background: #F0FDF9; }
+  .textarea { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; font-size: 12px; color: var(--sub); font-family: inherit; min-height: 58px; }
+  .save { display: inline-flex; align-items: center; justify-content: center; margin-top: 10px; height: 42px; padding: 0 20px; border-radius: 12px; background: var(--primary); color: #fff; font-size: 12.5px; font-weight: 800; }
+
+  .review { border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; margin-top: 8px; background: #F8FAFC; }
+  .review .head { display: flex; justify-content: space-between; font-size: 12px; }
+  .heart { font-weight: 800; }
+  .review p { font-size: 11.5px; color: #334155; margin-top: 3px; }
+
+  /* Sticky quick actions — same actions as today's bar */
+  .ctabar { position: absolute; bottom: 10px; left: 10px; right: 10px; display: flex; gap: 8px; background: rgba(255,255,255,.96); backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 18px; padding: 8px; box-shadow: 0 12px 32px rgba(15,23,42,.22); z-index: 6; }
+  .cta { flex: 1; display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 12px; font-weight: 800; font-size: 13px; text-decoration: none; }
+  .cta.primary { background: var(--primary); color: #fff; flex: 1.5; }
+  .cta.ghost { background: #F1F5F9; color: var(--primary); }
+
+  .notes { width: 300px; display: flex; flex-direction: column; gap: 12px; }
+  .notes h1 { font-size: 17px; }
+  .notes p, .notes li { font-size: 13px; color: #334155; line-height: 1.55; }
+  .note { background: #FEFCE8; border: 1px dashed #FACC15; color: #713F12; font-size: 12.5px; border-radius: 12px; padding: 10px 14px; }
+  .notes ul { padding-left: 18px; }
+</style>
+</head>
+<body>
+
+<div class="notes">
+  <h1>Variation 2 — same content, guided hierarchy</h1>
+  <p>Everything on this screen exists on the current details page today — nothing added, nothing removed. Only the order, grouping and visual weight changed:</p>
+  <ul>
+    <li><b>Identity hero</b> — the same name / verified / hearts / subtitle, plus the location as a fact chip (data already on the page).</li>
+    <li><b>Numbered sections</b> (1 Specialities → 4 Ratings) reuse today's exact section titles — the numbers only add "where am I" orientation.</li>
+    <li><b>USP highlight</b> keeps its own card, right after identity, same as now.</li>
+    <li><b>Booking section is visually promoted</b> (primary border) — same fields: address, distance, Route Map, hours, contacts, condition, Book via WhatsApp.</li>
+    <li><b>Sticky bottom bar</b> — same three actions as the current quick-actions bar (Book / Call / WhatsApp).</li>
+    <li>For businesses, Diagnostic Services / Facilities / Doctors / Vehicles slot in as sections 3–6 — same cards as today.</li>
+  </ul>
+  <div class="note">No new data required — every element maps 1:1 to an existing field in the current page. Rate form, pending-approval notes and the photo viewer stay as they are.</div>
+</div>
+
+<div class="phone">
+  <div class="screen">
+    <div class="topbar"><div class="back">←</div><b>Dr. Priyabrata Singh</b></div>
+
+    <!-- Identity: identical data to the current identity card -->
+    <div class="hero">
+      <div class="idrow">
+        <div class="avatar">PS</div>
+        <div>
+          <div class="name">Prof. Dr. Priyabrata Singh</div>
+          <div class="badges">
+            <span class="badge b-verified">✓ Verified</span>
+            <span class="badge b-heart">♥ 4.5 (2)</span>
+          </div>
+        </div>
+      </div>
+      <p class="sub">Cardiologist • 5+ yrs exp • Bhubaneswar</p>
+      <div class="facts">
+        <span class="fact">📅 1 location</span>
+        <span class="fact">🕒 Mon–Sun slots</span>
+        <span class="fact">💬 WhatsApp booking</span>
+      </div>
+    </div>
+
+    <!-- USP — same field, same position in the story -->
+    <div class="section">
+      <div class="eyebrow"><span class="num">1</span><span class="cat">Highlight</span><span class="rule"></span></div>
+      <div class="card" style="font-size:12.5px; line-height:1.6; color:#1E293B; font-weight:600">
+        Same-day digital reports for all cardiac diagnostics.
+      </div>
+    </div>
+
+    <!-- Specialities — today's section, numbered -->
+    <div class="section">
+      <div class="eyebrow"><span class="num">2</span><span class="cat">Expertise</span><span class="rule"></span></div>
+      <h2>🩺 Specialities</h2>
+      <div class="card">
+        <div class="chips">
+          <span class="chip">Cardiology</span>
+          <span class="chip">Hypertension</span>
+          <span class="chip">ECG</span>
+          <span class="chip">Echocardiography</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Booking — today's booking section, promoted -->
+    <div class="section">
+      <div class="eyebrow"><span class="num">3</span><span class="cat">Visit</span><span class="rule"></span></div>
+      <h2>📅 Booking</h2>
+      <div class="card hot">
+        <div class="loc-addr">
+          <div class="loc-icon">📍</div>
+          <p>Plot 214, Saheed Nagar, Bhubaneswar, Odisha 751007</p>
+        </div>
+        <div class="loc-meta">
+          <span class="km">2.4 km away</span>
+          <a class="route" href="#">🗺 Route Map</a>
+        </div>
+        <div class="hours">
+          <div class="hrow"><b>Mon – Sat</b><span>9:00–13:00 · 17:00–20:00</span></div>
+          <div class="hrow"><b>Sunday</b><span>9:00–13:00</span></div>
+        </div>
+        <div class="contacts">
+          <a class="contact c-phone" href="#">📞 98XXXXXX21</a>
+          <a class="contact c-wa" href="#">💬 98XXXXXX21</a>
+        </div>
+        <div class="cond">Please carry previous prescriptions for consultation.</div>
+        <a class="bookbtn" href="#">📅 Book via WhatsApp</a>
+      </div>
+    </div>
+
+    <!-- Ratings & Reviews — rate form + reviews, unchanged fields -->
+    <div class="section">
+      <div class="eyebrow"><span class="num">4</span><span class="cat">Social proof</span><span class="rule"></span></div>
+      <h2>♥ Ratings &amp; Reviews</h2>
+      <div class="card">
+        <div class="ratebox">
+          <div class="label">Rate this caregiver</div>
+          <div class="hearts">
+            <div class="hbtn on">💚</div><div class="hbtn">🤍</div><div class="hbtn">🤍</div><div class="hbtn">🤍</div><div class="hbtn">🤍</div>
+          </div>
+          <div class="textarea">Nice</div>
+          <a class="save" href="#">Save Rating</a>
+        </div>
+        <div class="review" style="margin-top:12px">
+          <div class="head"><b>Ramesh Kumar</b><span class="heart" style="color:var(--green)">♥ 4</span></div>
+          <p>Nice</p>
+        </div>
+        <div class="review">
+          <div class="head"><b>Namita Dash</b><span class="heart" style="color:var(--green)">♥ 5</span></div>
+          <p>Very helpful and clear guidance.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="ctabar">
+    <a class="cta primary" href="#">📅 Book</a>
+    <a class="cta ghost" href="#">📞 Call</a>
+    <a class="cta ghost" href="#">💬 WhatsApp</a>
+  </div>
+</div>
+
+</body>
+</html>
