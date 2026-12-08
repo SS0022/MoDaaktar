@@ -2676,7 +2676,8 @@ export async function createApp() {
           ap.business_name as ambulance_business_name, ap.banner_photo as ambulance_banner,
           mp.business_name as mortuary_business_name, mp.banner_photo as mortuary_banner,
           (SELECT GROUP_CONCAT(DISTINCT s2.name SEPARATOR ', ') FROM md_caregiver_specialities cs2 JOIN md_specialities s2 ON cs2.speciality_id = s2.id WHERE cs2.caregiver_id = c.id) AS specializations,
-          (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services
+          (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services,
+          (SELECT COUNT(*) FROM md_caregiver_locations clc WHERE clc.caregiver_id = c.id) AS location_count
           ${hasDist ? `, MIN(6371 * acos(
             cos(radians(${dLat})) * cos(radians(IFNULL(cl.latitude, ${dLat}))) * 
             cos(radians(IFNULL(cl.longitude, ${dLng})) - radians(${dLng})) + 
@@ -3569,7 +3570,8 @@ export async function createApp() {
           mp.business_name as mortuary_business_name, mp.banner_photo as mortuary_banner,
           cl.address as location_address, cl.pincode as location_pincode, cl.city as location_city, cl.district as location_district,
           (SELECT GROUP_CONCAT(DISTINCT s2.name SEPARATOR ', ') FROM md_caregiver_specialities cs2 JOIN md_specialities s2 ON cs2.speciality_id = s2.id WHERE cs2.caregiver_id = c.id) AS specializations,
-          (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services
+          (SELECT GROUP_CONCAT(DISTINCT ds2.name SEPARATOR ', ') FROM md_caregiver_diagnostic_services cds2 JOIN md_diagnostic_services ds2 ON cds2.diagnostic_service_id = ds2.id WHERE cds2.caregiver_id = c.id) AS services,
+          (SELECT COUNT(*) FROM md_caregiver_locations clc WHERE clc.caregiver_id = c.id) AS location_count
           ${hasDist ? `, MIN(6371 * acos(
             LEAST(1, GREATEST(-1,
               cos(radians(${dLat})) * cos(radians(IFNULL(cl.latitude, ${dLat}))) *

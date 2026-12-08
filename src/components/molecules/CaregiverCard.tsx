@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Star, Heart, CalendarClock, CheckCircle2, MapPin, X } from 'lucide-react';
+import { Star, Heart, HeartCrack, CalendarClock, CheckCircle2, MapPin, X } from 'lucide-react';
 import { cn, percent } from '@/src/lib/utils';
 import { Link } from 'react-router-dom';
 import { useLang } from '@/src/i18n';
 import { reportImpressions } from '@/src/lib/analytics';
+import { lockBodyScroll, unlockBodyScroll } from '@/src/lib/scrollLock';
 
 // Star with full / half / empty fill, used on cards and in the ratings sheet
 export function RatingStar({ fill, className = 'w-3.5 h-3.5' }: { fill: 'full' | 'half' | 'empty'; className?: string }) {
@@ -26,14 +27,38 @@ export function starFillFor(avg: number): ('full' | 'half' | 'empty')[] {
   );
 }
 
+// Heart color by rating level (the same rule the card pill uses):
+// 1 = broken (rose), 2 = red, 3 = orange, 4-5 = green. Shared by the
+// reviews sheet so one color always means the same rating level.
+export function heartColorForRating(rating: number): { fill: string; text: string; bar: string } {
+  const r = Math.max(1, Math.round(rating));
+  if (r <= 1) return { fill: 'fill-rose-600', text: 'text-rose-600', bar: 'bg-rose-500' };
+  if (r === 2) return { fill: 'fill-red-500', text: 'text-red-500', bar: 'bg-red-500' };
+  if (r === 3) return { fill: 'fill-orange-500', text: 'text-orange-500', bar: 'bg-orange-500' };
+  return { fill: 'fill-emerald-500', text: 'text-emerald-500', bar: 'bg-emerald-500' };
+}
+
+export function emptyHeartColor(): { fill: string; text: string; bar: string } {
+  return { fill: 'fill-slate-300', text: 'text-slate-300', bar: 'bg-slate-300' };
+}
+
 // Green heart rating icon (theme success color) — used in the ratings sheet
-export function RatingHeart({ fill, className = 'w-3.5 h-3.5' }: { fill: 'full' | 'half' | 'empty'; className?: string }) {
+export function RatingHeart({ fill, color = { fill: 'fill-success', text: 'text-success' }, className = 'w-3.5 h-3.5' }: {
+  fill: 'full' | 'half' | 'empty';
+  color?: { fill: string; text: string };
+  className?: string;
+}) {
   return (
     <span className={cn('relative inline-block shrink-0', className)}>
-      <Heart className={cn('absolute inset-0 w-full h-full', fill === 'full' ? 'fill-success text-success' : 'text-slate-300')} />
+      <Heart
+        className={cn(
+          'absolute inset-0 w-full h-full',
+          fill === 'full' ? cn(color.fill, color.text) : 'text-slate-300'
+        )}
+      />
       {fill === 'half' && (
         <span className="absolute inset-0 overflow-hidden w-1/2">
-          <Heart className="w-full h-full fill-success text-success" />
+          <Heart className={cn('w-full h-full', color.fill, color.text)} />
         </span>
       )}
     </span>
@@ -62,6 +87,7 @@ export interface Caregiver {
   avg_rating?: number;
   rating_count?: number;
   coords?: [number, number];
+  location_count?: number;
 }
 
 interface CaregiverCardProps {
@@ -106,6 +132,7 @@ export function mapCaregiverForCard(c: any, distanceLabel: string, t: (s: string
     is_individual: isIndividual,
     avg_rating: Number(c.avg_rating || 0),
     rating_count: Number(c.rating_count || 0),
+    location_count: Number(c.location_count || 0),
     specialties: specs.length > 0 ? specs : services
   };
 }
@@ -126,6 +153,16 @@ export function CaregiverCard({ caregiver }: CaregiverCardProps) {
     .toUpperCase() || 'MD';
 
   const hasRating = Number(caregiver.rating_count || 0) > 0;
+
+  // Rating heart rule (by average rating): no reviews = gray; 1 = broken;
+  // 2 = red; 3 = orange; 4-5 = green (top rated — card gets a pulse).
+  const ratingLevel: 'gray' | 'broken' | 'red' | 'orange' | 'green' = !hasRating
+    ? 'gray'
+    : (() => {
+        const r = Math.max(1, Math.round(Number(caregiver.avg_rating || 0)));
+        return r <= 1 ? 'broken' : r === 2 ? 'red' : r === 3 ? 'orange' : 'green';
+      })();
+
   const isBusiness = !isIndividual;
   const showBanner = isBusiness && Boolean(caregiver.display_banner) && !bannerError;
   const showAvatar = isIndividual;
@@ -262,59 +299,73 @@ export function CaregiverCard({ caregiver }: CaregiverCardProps) {
                 </p>
               )}
 
-              {/* Rating + Schedule Pills */}
-              <div className="flex flex-wrap items-center gap-2 mt-2.5">
-                {hasRating ? (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); setRatingsOpen(true); }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setRatingsOpen(true);
-                      }
-                    }}
-                    title={t('Ratings & Reviews')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200/70 text-amber-800 text-2xs font-bold active:scale-95 transition-transform cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-0.5">
-                      {starFillFor(Number(caregiver.avg_rating || 0)).map((f, i) => (
-                        <RatingStar key={i} fill={f} className="w-3 h-3" />
-                      ))}
-                    </span>
-                    {Number(caregiver.avg_rating).toFixed(1)} ({caregiver.rating_count})
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200/70 text-amber-800 text-2xs font-bold">
-                    <Star className="w-3 h-3 text-amber-500" />
-                    {t('New')}
-                  </span>
-                )}
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-2xs font-semibold truncate max-w-full">
-                  <CalendarClock className="w-3 h-3 text-primary shrink-0" />
-                  <span className="truncate">{caregiver.availability}</span>
-                </span>
-              </div>
-
-              {/* Specialization chips */}
-              {caregiver.specialties.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-2">
-                  {caregiver.specialties.slice(0, 3).map((spec) => (
-                    <span key={spec} className="px-1.5 py-0.5 rounded-md bg-primary/[0.06] text-primary text-2xs font-bold">
-                      {spec}
-                    </span>
-                  ))}
-                  {caregiver.specialties.length > 3 && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 text-2xs font-bold">
-                      +{caregiver.specialties.length - 3}
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2 mt-2.5">
+            {hasRating ? (
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); setRatingsOpen(true); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRatingsOpen(true);
+                  }
+                }}
+                title={t('Ratings & Reviews')}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-amber-50 border border-amber-200/50 text-amber-800 text-2xs font-bold active:scale-95 transition-transform cursor-pointer"
+              >
+                {ratingLevel === 'broken' ? (
+                  <HeartCrack className="w-3 h-3 fill-rose-600 text-rose-600 shrink-0" />
+                ) : (
+                  <Heart
+                    className={cn(
+                      'w-3 h-3 shrink-0',
+                      ratingLevel === 'gray' && 'fill-slate-300 text-slate-300',
+                      ratingLevel === 'red' && 'fill-red-500 text-red-500',
+                      ratingLevel === 'orange' && 'fill-orange-500 text-orange-500',
+                      ratingLevel === 'green' && 'fill-emerald-500 text-emerald-500 heart-pulse'
+                    )}
+                  />
+                )}
+                {Number(caregiver.avg_rating).toFixed(1)} ({caregiver.rating_count})
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-amber-50 border border-amber-200/50 text-amber-800 text-2xs font-bold">
+                <Heart className="w-3 h-3 fill-slate-300 text-slate-300 shrink-0" />
+                {t('New')}
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-slate-100 border border-slate-200/50 text-slate-600 text-2xs font-semibold truncate max-w-full">
+              <CalendarClock className="w-3 h-3 text-primary shrink-0" />
+              <span className="truncate">{caregiver.availability}</span>
+            </span>
+            {(caregiver.location_count ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-slate-100 border border-slate-200/50 text-slate-600 text-2xs font-bold">
+                <MapPin className="w-3 h-3 text-primary shrink-0" />
+                {caregiver.location_count} {caregiver.location_count === 1 ? t('location') : t('locations')}
+              </span>
+            )}
+          </div>
+
+          {/* Specialization chips */}
+          {caregiver.specialties.length > 0 && (
+            <div className="flex flex-wrap gap-1 mt-2">
+              {caregiver.specialties.slice(0, 3).map((spec) => (
+                <span key={spec} className="px-1.5 py-0.5 rounded-md bg-primary/[0.06] text-primary text-2xs font-bold">
+                  {spec}
+                </span>
+              ))}
+              {caregiver.specialties.length > 3 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 text-2xs font-bold">
+                  +{caregiver.specialties.length - 3}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </Link>
 
@@ -362,11 +413,10 @@ function RatingsSheet({ caregiverId, caregiverName, avgRating, ratingCount, onCl
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    lockBodyScroll();
     return () => {
       window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
+      unlockBodyScroll();
     };
   }, [onClose]);
 
@@ -403,9 +453,16 @@ function RatingsSheet({ caregiverId, caregiverName, avgRating, ratingCount, onCl
           <div className="text-center shrink-0">
             <p className="font-heading text-3xl font-black text-slate-900">{total > 0 ? avg.toFixed(1) : '—'}</p>
             <div className="flex items-center gap-0.5 mt-1">
-              {starFillFor(avg).map((f, i) => (
-                <RatingHeart key={i} fill={f} className="w-3.5 h-3.5" />
-              ))}
+              {total > 0 && Math.max(1, Math.round(avg)) <= 1 ? (
+                // Average of ~1: a broken heart instead of a single filled heart
+                <HeartCrack className="w-3.5 h-3.5 fill-rose-600 text-rose-600" />
+              ) : (
+                starFillFor(avg).map((f, i) => (
+                  // Each heart carries its position's level color (1 = rose,
+                  // 2 = red, 3 = orange, 4-5 = green), matching the breakdown.
+                  <RatingHeart key={i} fill={f} color={total > 0 ? heartColorForRating(i + 1) : emptyHeartColor()} className="w-3.5 h-3.5" />
+                ))
+              )}
             </div>
             <p className="text-2xs font-bold text-slate-500 mt-1">
               {total > 0 ? `${total} ${total === 1 ? t('rating') : t('ratings')}` : t('No ratings yet')}
@@ -415,12 +472,17 @@ function RatingsSheet({ caregiverId, caregiverName, avgRating, ratingCount, onCl
             {[5, 4, 3, 2, 1].map(starVal => {
               const n = reviews.filter(r => Number(r.rating) === starVal).length;
               const pct = percent(n, total);
+              const c = heartColorForRating(starVal);
               return (
                 <div key={starVal} className="flex items-center gap-1.5 mb-1 last:mb-0">
                   <span className="text-2xs font-bold text-slate-500 w-2">{starVal}</span>
-                  <Heart className="w-2.5 h-2.5 fill-success text-success shrink-0" />
+                  {starVal === 1 ? (
+                    <HeartCrack className="w-2.5 h-2.5 fill-rose-600 text-rose-600 shrink-0" />
+                  ) : (
+                    <Heart className={cn('w-2.5 h-2.5 shrink-0', c.fill, c.text)} />
+                  )}
                   <div className="flex-1 h-1.5 bg-white rounded-full overflow-hidden border border-emerald-200/60">
-                    <div className="h-full bg-success rounded-full" style={{ width: `${pct}%` }} />
+                    <div className={cn('h-full rounded-full', c.bar)} style={{ width: `${pct}%` }} />
                   </div>
                   <span className="text-2xs font-bold text-slate-400 w-5 text-right">{n}</span>
                 </div>
@@ -441,19 +503,31 @@ function RatingsSheet({ caregiverId, caregiverName, avgRating, ratingCount, onCl
             {reviews.map((rev: any) => (
               <div key={rev.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200/60 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-800">
+                  <span className="text-xs font-bold text-slate-800 truncate">
                     {rev.beneficiary_name?.trim() || t('Patient')}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 text-success text-xs font-bold shrink-0">
-                    <Heart className="w-3 h-3 fill-success text-success" /> {rev.rating}
+                  <span className="flex items-center gap-2 shrink-0">
+                    <span className="text-2xs font-semibold text-slate-400">
+                      {new Date(rev.updated_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                    </span>
+                    {(() => {
+                      const rc = heartColorForRating(Number(rev.rating));
+                      return (
+                        <span className={cn('inline-flex items-center gap-0.5 text-xs font-bold', rc.text)}>
+                          {Number(rev.rating) === 1 ? (
+                            <HeartCrack className="w-3 h-3 fill-rose-600 text-rose-600" />
+                          ) : (
+                            <Heart className={cn('w-3 h-3', rc.fill, rc.text)} />
+                          )}
+                          {rev.rating}
+                        </span>
+                      );
+                    })()}
                   </span>
                 </div>
                 {rev.review?.trim() && (
                   <p className="text-2xs font-medium text-slate-600 leading-relaxed">{rev.review}</p>
                 )}
-                <p className="text-2xs font-semibold text-slate-400">
-                  {new Date(rev.updated_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })}
-                </p>
               </div>
             ))}
           </div>
