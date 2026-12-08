@@ -42,7 +42,7 @@ const OD: Record<string, string> = {
   // Browse / cards
   'Search doctors, clinics, specialities...': 'ଡାକ୍ତର, କ୍ଲିନିକ୍, ସେବା ଖୋଜନ୍ତୁ...',
   'Search location, pincode...': 'ଅଞ୍ଚଳ କିମ୍ବା ପିନ୍ କୋଡ୍ ଖୋଜନ୍ତୁ...',
-  'Caregivers Categories': 'ସେବା ପ୍ରକାର',
+  'Caregiver Type': 'ସେବା ପ୍ରକାର',
   'View All': 'ସବୁ ଦେଖନ୍ତୁ',
   'Verified': 'ଯାଞ୍ଚିତ',
   'Not Verified': 'ଯାଞ୍ଚିତ ନୁହେଁ',
@@ -221,6 +221,9 @@ const OD: Record<string, string> = {
   'Schedule not published yet. Request a visit or call directly.': 'ସମୟ ତାଲିକା ଏପର୍ଯ୍ୟନ୍ତ ପ୍ରକାଶିତ ହୋଇନାହିଁ। କଲ୍ କରନ୍ତୁ।',
   'Request Appointment': 'ଅପଏଣ୍ଟମେଣ୍ଟ ମାଗନ୍ତୁ',
   'Ratings & Reviews': 'ରେଟିଂ ଓ ମତାମତ',
+  'Show all reviews': 'ସବୁ ମତାମତ ଦେଖନ୍ତୁ',
+  'Show less': 'କମ୍ ଦେଖନ୍ତୁ',
+  'Provider photo': 'ପ୍ରୋଫାଇଲ୍ ଫଟୋ',
   'No ratings yet': 'ଏପର୍ଯ୍ୟନ୍ତ ରେଟିଂ ନାହିଁ',
   'Rate this caregiver': 'ଏହି ସେବାଦାତାଙ୍କୁ ରେଟ୍ କରନ୍ତୁ',
   'Share your experience (optional)...': 'ଆପଣଙ୍କ ଅଭିଜ୍ଞତା ଲେଖନ୍ତୁ (ଇଚ୍ଛାଧୀନ)...',

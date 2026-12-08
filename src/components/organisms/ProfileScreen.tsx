@@ -14,6 +14,7 @@ import { useState, useEffect, FormEvent } from 'react';
 import { Share } from '@capacitor/share';
 import { useLang } from '@/src/i18n';
 import { useBackOnline } from '@/src/hooks/useOnlineStatus';
+import { lockBodyScroll, unlockBodyScroll } from '@/src/lib/scrollLock';
 
 const WEEKDAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DAY_FULL_NAMES: Record<string, string> = {
@@ -238,6 +239,28 @@ export default function ProfileScreen() {
 
   // Fullscreen photo viewer (WhatsApp profile-pic style)
   const [photoViewer, setPhotoViewer] = useState<string | null>(null);
+
+  // Reviews: more than 5 are collapsed behind a "Show all" toggle
+  const [showAllReviews, setShowAllReviews] = useState(false);
+
+  // Freeze background scrolling while any overlay is open; Escape closes the
+  // topmost one (photo viewer > confirmation > booking form).
+  const anyOverlayOpen = bookingModal.open || Boolean(photoViewer) || Boolean(confirmedBooking);
+  useEffect(() => {
+    if (!anyOverlayOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (photoViewer) setPhotoViewer(null);
+      else if (confirmedBooking) setConfirmedBooking(null);
+      else setBookingModal({ open: false });
+    };
+    window.addEventListener('keydown', onKey);
+    lockBodyScroll();
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      unlockBodyScroll();
+    };
+  }, [anyOverlayOpen, photoViewer, confirmedBooking]);
 
   const userType = localStorage.getItem('user_type');
   const beneficiaryId = localStorage.getItem('beneficiary_id');
@@ -603,7 +626,7 @@ export default function ProfileScreen() {
       <div className="flex items-center gap-2 px-2 h-14">
         <button
           type="button"
-          onClick={() => navigate(-1)}
+          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/home'))}
           aria-label="Go back"
           className="w-11 h-11 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-95 transition-all shrink-0"
         >
@@ -642,10 +665,22 @@ export default function ProfileScreen() {
     return (
       <div className="bg-slate-50 min-h-screen">
         {topBar()}
-        <div className="p-4 md:p-6 lg:p-8 space-y-4">
-          <div className="h-40 bg-slate-200 rounded-2xl animate-pulse" />
-          <div className="h-24 bg-white rounded-2xl border border-slate-200/70 animate-pulse" />
-          <div className="h-56 bg-white rounded-2xl border border-slate-200/70 animate-pulse" />
+        <div className="p-4 md:p-6 lg:p-8 space-y-4 lg:grid lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-8">
+          <div className="space-y-4">
+            <div className="bg-white rounded-3xl border border-slate-200/70 p-5 flex items-start gap-4">
+              <div className="w-16 h-16 rounded-2xl bg-slate-200 animate-pulse shrink-0" />
+              <div className="flex-1 space-y-2.5 pt-1">
+                <div className="h-4 w-2/3 bg-slate-200 rounded animate-pulse" />
+                <div className="h-3 w-1/2 bg-slate-100 rounded animate-pulse" />
+                <div className="h-3 w-1/3 bg-slate-100 rounded animate-pulse" />
+              </div>
+            </div>
+            <div className="h-11 bg-slate-200 rounded-2xl animate-pulse" />
+          </div>
+          <div className="space-y-4">
+            <div className="h-28 bg-white rounded-2xl border border-slate-200/70 animate-pulse" />
+            <div className="h-64 bg-white rounded-2xl border border-slate-200/70 animate-pulse" />
+          </div>
         </div>
       </div>
     );
@@ -1160,7 +1195,12 @@ export default function ProfileScreen() {
                 placeholder={t('Share your experience (optional)...')}
                 className="w-full bg-white border border-slate-200 rounded-xl p-3 text-xs font-medium text-slate-800 resize-none focus:outline-none focus:border-primary"
               />
-              <Button type="submit" loading={ratingSubmitting} className="h-11 px-5 text-xs font-bold rounded-xl">
+              <Button
+                type="submit"
+                loading={ratingSubmitting}
+                disabled={selectedStar < 1}
+                className="h-11 px-5 text-xs font-bold rounded-xl"
+              >
                 {t('Save Rating')}
               </Button>
             </form>
@@ -1180,7 +1220,7 @@ export default function ProfileScreen() {
 
           {reviews.length > 0 && (
             <div className="space-y-2.5">
-              {reviews.slice(0, 5).map((rev) => (
+              {reviews.slice(0, showAllReviews ? reviews.length : 5).map((rev) => (
                 <div key={rev.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200/60 space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-800">
@@ -1203,6 +1243,15 @@ export default function ProfileScreen() {
                   {rev.review && <p className="text-xs text-slate-600 leading-relaxed">{rev.review}</p>}
                 </div>
               ))}
+              {reviews.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllReviews(v => !v)}
+                  className="w-full py-2 text-xs font-bold text-primary hover:underline"
+                >
+                  {showAllReviews ? t('Show less') : `${t('Show all reviews')} (${reviews.length})`}
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -1243,7 +1292,7 @@ export default function ProfileScreen() {
                     type="button"
                     aria-label="Close modal"
                     onClick={() => setBookingModal({ open: false })}
-                    className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors"
+                    className="w-11 h-11 rounded-xl bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors shrink-0"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1292,6 +1341,9 @@ export default function ProfileScreen() {
         }
         return (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Book Appointment')}
           className="fixed inset-0 z-[100] bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setBookingModal({ open: false })}
         >
@@ -1336,6 +1388,8 @@ export default function ProfileScreen() {
                 <input
                   type="tel"
                   required
+                  inputMode="numeric"
+                  autoComplete="tel"
                   value={bookingMobile}
                   onChange={(e) => setBookingMobile(e.target.value)}
                   placeholder={t('10-digit mobile number')}
@@ -1444,6 +1498,9 @@ export default function ProfileScreen() {
       {/* Fullscreen photo viewer (WhatsApp profile-pic style) */}
       {photoViewer && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Provider photo')}
           className="fixed inset-0 z-[120] bg-black/95 flex items-center justify-center"
           onClick={() => setPhotoViewer(null)}
         >
@@ -1469,7 +1526,7 @@ export default function ProfileScreen() {
           provider-enabled WhatsApp booking number. */}
       {(whatsappBookingEnabled || !caregiver.isIndividual) && (
       <div className="lg:hidden sticky bottom-[calc(76px+env(safe-area-inset-bottom))] z-40 mx-3 mb-2 flex justify-center px-3 py-2.5 bg-white/95 backdrop-blur-md border border-slate-200/80 rounded-2xl shadow-lg">
-        <div className="w-full max-w-md flex gap-2">
+        <div className="w-full max-w-md flex gap-2 justify-center">
           {whatsappBookingEnabled && (
             <button
               type="button"
