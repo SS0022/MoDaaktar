@@ -344,6 +344,7 @@ export default function ProfileScreen() {
               locMap.set(key, {
                 locationId: Number(a.location_id) || null,
                 addressParts: [a.address, a.city, a.district, a.pincode].filter(Boolean),
+                city: (a.city || '').trim() || null,
                 lat: a.latitude || null,
                 lng: a.longitude || null,
                 schedules: [],
@@ -748,6 +749,87 @@ export default function ProfileScreen() {
     return { ...heartColorForRating(r), tileBg: 'bg-emerald-50', tileBorder: 'border-emerald-300' };
   };
 
+  // City for the identity subtitle (first location that has one)
+  const cityLabel = caregiver.locations.map((l: any) => l.city).find(Boolean) || null;
+
+  // Scheduled-days chip label ("Mon–Sat", "Mon–Sat, Sun") from the union of all days
+  const SHORT_DAY: Record<string, string> = { Monday: 'Mon', Tuesday: 'Tue', Wednesday: 'Wed', Thursday: 'Thu', Friday: 'Fri', Saturday: 'Sat', Sunday: 'Sun' };
+  const unionDays = Array.from(new Set(
+    caregiver.locations.flatMap((l: any) => l.schedules.filter((s: any) => !s.is24x7).flatMap((s: any) => s.days || []))
+  )) as string[];
+  const dayChipLabel = unionDays.length
+    ? compressDays(unionDays).map(r => r.split(' – ').map(d => SHORT_DAY[d] || d).join('–')).join(', ')
+    : '';
+
+  // Shared identity fragments (mobile Variation-2 hero + desktop summary card)
+  const avatarEl = caregiver.isIndividual ? (
+    <div className="w-16 h-16 lg:w-20 lg:h-20 bg-slate-100 rounded-2xl border-2 border-white shadow-md flex items-center justify-center overflow-hidden shrink-0">
+      {caregiver.photo && !avatarError ? (
+        <img
+          src={caregiver.photo}
+          alt={caregiver.name}
+          className="w-full h-full object-cover cursor-zoom-in"
+          onClick={() => setPhotoViewer(caregiver.photo)}
+          onError={() => setAvatarError(true)}
+        />
+      ) : (
+        <span className="font-heading text-lg font-bold text-primary">
+          {caregiver.name.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase()}
+        </span>
+      )}
+    </div>
+  ) : null;
+
+  const badgesEl = (
+    <>
+      {caregiver.isVerified && (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 text-success text-2xs font-bold">
+          <CheckCircle2 className="w-3 h-3" /> {t('Verified')}
+        </span>
+      )}
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200/50 text-amber-800 text-2xs font-bold">
+        {(() => {
+          const c = totalRatings > 0 ? heartColorForRating(avgRating) : emptyHeartColor();
+          return <Heart className={cn('w-3 h-3', c.fill, c.text)} />;
+        })()}
+        {totalRatings > 0 ? `${avgRating.toFixed(1)} (${totalRatings})` : t('New')}
+      </span>
+    </>
+  );
+
+  const subtitleEl = (
+    <p className="text-xs font-semibold text-slate-500">
+      {caregiver.isIndividual
+        ? [caregiver.profession, caregiver.experienceYears ? `${caregiver.experienceYears}+ ${t('yrs exp')}` : null, cityLabel].filter(Boolean).join(' • ') || caregiver.type
+        : [caregiver.type, cityLabel].filter(Boolean).join(' • ')}
+    </p>
+  );
+
+  const factChipsEl = (
+    <div className="flex flex-wrap gap-1.5">
+      {locCount > 0 && (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white text-slate-600 text-2xs font-bold">
+          <CalendarCheck className="w-3 h-3 text-primary" />
+          {locCount} {locCount === 1 ? t('location') : t('locations')}
+        </span>
+      )}
+      {has24x7 ? (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-success/10 text-success text-2xs font-bold">
+          <Clock className="w-3 h-3" /> {t('Open 24/7')}
+        </span>
+      ) : dayChipLabel ? (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white text-slate-600 text-2xs font-bold">
+          <Clock className="w-3 h-3 text-primary" /> {dayChipLabel} {t('slots')}
+        </span>
+      ) : null}
+      {whatsappBookingEnabled && (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-slate-200 bg-white text-slate-600 text-2xs font-bold">
+          <WhatsAppIcon className="w-3 h-3 text-[#128C7E]" /> {t('WhatsApp booking')}
+        </span>
+      )}
+    </div>
+  );
+
   return (
     <div className="flex flex-col bg-slate-50 min-h-screen pb-6">
       {/* Sticky app-style header: back always visible */}
@@ -767,6 +849,24 @@ export default function ProfileScreen() {
         </div>
       )}
 
+      {/* Mobile identity hero (Variation 2): full-bleed block — name → badges → subtitle → fact chips */}
+      <section className="lg:hidden bg-white border-b border-slate-200/70 px-4 py-4">
+        <div className="flex items-center gap-3">
+          {avatarEl}
+          <div className="flex-1 min-w-0">
+            <h1 className="font-heading text-[17px] font-extrabold text-slate-900 leading-tight">{caregiver.name}</h1>
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">{badgesEl}</div>
+          </div>
+        </div>
+        <div className="mt-1.5">{subtitleEl}</div>
+        <div className="mt-2.5">{factChipsEl}</div>
+        {caregiver.accreditations.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-slate-100">
+            {chipRow(caregiver.accreditations, true)}
+          </div>
+        )}
+      </section>
+
       <div className="p-4 md:p-6 lg:p-8 space-y-4 lg:grid lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-8 lg:items-start lg:space-y-0">
         {/* Regional USP / Highlight (desktop: full-width row above the columns) */}
         {caregiver.usp && (
@@ -779,72 +879,15 @@ export default function ProfileScreen() {
 
         {/* Summary rail (desktop): identity + quick CTAs, pinned below header & topBar while details scroll. */}
         <div className="space-y-4 lg:sticky lg:top-[150px] lg:self-start lg:row-start-1">
-        {/* Identity */}
-        <section className="bg-white rounded-3xl border border-slate-200/70 shadow-xs p-5">
+        {/* Identity (desktop summary card) */}
+        <section className="hidden lg:block bg-white rounded-3xl border border-slate-200/70 shadow-xs p-5">
           <div className="flex items-start gap-4">
-            {caregiver.isIndividual && (
-              <div className="w-16 h-16 lg:w-20 lg:h-20 bg-slate-100 rounded-2xl border-2 border-white shadow-md flex items-center justify-center overflow-hidden shrink-0">
-                {caregiver.photo && !avatarError ? (
-                  <img
-                    src={caregiver.photo}
-                    alt={caregiver.name}
-                    className="w-full h-full object-cover cursor-zoom-in"
-                    onClick={() => setPhotoViewer(caregiver.photo)}
-                    onError={() => setAvatarError(true)}
-                  />
-                ) : (
-                  <span className="font-heading text-lg font-bold text-primary">
-                    {caregiver.name.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase()}
-                  </span>
-                )}
-              </div>
-            )}
+            {avatarEl}
             <div className="flex-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                {caregiver.isVerified && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 text-success text-2xs font-bold">
-                    <CheckCircle2 className="w-3 h-3" /> {t('Verified')}
-                  </span>
-                )}
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200/50 text-amber-800 text-2xs font-bold">
-                  {(() => {
-                    const c = totalRatings > 0 ? heartColorForRating(avgRating) : emptyHeartColor();
-                    return <Heart className={cn('w-3 h-3', c.fill, c.text)} />;
-                  })()}
-                  {totalRatings > 0 ? `${avgRating.toFixed(1)} (${totalRatings})` : t('New')}
-                </span>
-              </div>
-              {/* Business / provider name */}
               <h1 className="font-heading text-xl lg:text-2xl font-bold text-slate-900 leading-snug">{caregiver.name}</h1>
-              <p className="text-xs font-semibold text-slate-500 mt-0.5">
-                {caregiver.isIndividual
-                  ? [caregiver.profession, caregiver.experienceYears ? `${caregiver.experienceYears}+ ${t('yrs exp')}` : null].filter(Boolean).join(' • ') || caregiver.type
-                  : caregiver.type}
-              </p>
-              {/* Fact chips — data the page already shows, surfaced up top */}
-              <div className="flex flex-wrap gap-1.5 mt-3">
-                {locCount > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-50 border border-slate-200 text-slate-600 text-2xs font-bold">
-                    <CalendarCheck className="w-3 h-3 text-primary" />
-                    {locCount} {locCount === 1 ? t('location') : t('locations')}
-                  </span>
-                )}
-                {has24x7 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-success/10 text-success text-2xs font-bold">
-                    <Clock className="w-3 h-3" /> {t('Open 24/7')}
-                  </span>
-                )}
-                {!has24x7 && hasSlots && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-50 border border-slate-200 text-slate-600 text-2xs font-bold">
-                    <Clock className="w-3 h-3 text-primary" /> {t('Weekly schedule')}
-                  </span>
-                )}
-                {whatsappBookingEnabled && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-50 border border-slate-200 text-slate-600 text-2xs font-bold">
-                    <WhatsAppIcon className="w-3 h-3 text-[#128C7E]" /> {t('WhatsApp booking')}
-                  </span>
-                )}
-              </div>
+              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">{badgesEl}</div>
+              <div className="mt-1">{subtitleEl}</div>
+              <div className="mt-3">{factChipsEl}</div>
             </div>
           </div>
 
