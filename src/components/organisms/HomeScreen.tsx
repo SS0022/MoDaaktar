@@ -495,6 +495,17 @@ export default function HomeScreen() {
     setShowSuggestions(false);
   };
 
+  // Top caregivers section: only 4-star-and-above providers, max 10.
+  const topCaregivers = [...caregivers]
+    .filter(cg => Number(cg.avg_rating || 0) >= 4)
+    .sort((a, b) =>
+      // Individual caregivers first, then by rating, then verified
+      (Number(b.is_individual === true) - Number(a.is_individual === true)) ||
+      (Number(b.avg_rating || 0) - Number(a.avg_rating || 0)) ||
+      (Number(b.isVerified) - Number(a.isVerified))
+    )
+    .slice(0, 10);
+
   return (
     <div className="flex flex-col gap-5 p-4 md:p-6 lg:p-8 bg-slate-50 pb-2 lg:gap-6">
       {/* Website Hero on Desktop / Android-style Hero Card on Mobile */}
@@ -619,7 +630,7 @@ export default function HomeScreen() {
               : t('Top Caregivers in Odisha')}
           </h3>
           <p className="text-2xs text-slate-500">
-            {caregivers.length} {caregivers.length === 1 ? t('caregiver') : t('caregivers')} {t('found')}
+            {topCaregivers.length} {topCaregivers.length === 1 ? t('caregiver') : t('caregivers')} {t('found')}
           </p>
         </div>
 
@@ -628,20 +639,12 @@ export default function HomeScreen() {
             Array(3).fill(0).map((_, i) => (
               <div key={i} className="h-32 bg-white rounded-2xl border border-slate-200/70 animate-pulse" />
             ))
-          ) : caregivers.length > 0 ? (
+          ) : topCaregivers.length > 0 ? (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-stretch">
-                {[...caregivers]
-                  .sort((a, b) =>
-                    // Individual caregivers first, then by rating, then verified
-                    (Number(b.is_individual === true) - Number(a.is_individual === true)) ||
-                    (Number(b.avg_rating || 0) - Number(a.avg_rating || 0)) ||
-                    (Number(b.isVerified) - Number(a.isVerified))
-                  )
-                  .slice(0, 5)
-                  .map((cg) => (
-                    <CaregiverCard key={cg.id} caregiver={cg} />
-                  ))}
+                {topCaregivers.map((cg) => (
+                  <CaregiverCard key={cg.id} caregiver={cg} />
+                ))}
                 <Link
                   to="/nearby"
                   className="w-full min-h-[52px] sm:min-h-[160px] bg-white border-2 border-dashed border-primary/25 text-primary rounded-2xl p-4 text-xs font-bold flex sm:flex-col items-center justify-center gap-2 shadow-xs hover:bg-primary/5 hover:border-primary/40 active:scale-[0.98] transition-all"
@@ -656,6 +659,12 @@ export default function HomeScreen() {
                 </Link>
               </div>
             </>
+          ) : caregivers.length > 0 ? (
+            <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-6 text-center">
+              <p className="text-xs font-semibold text-slate-500">
+                {t('No 4+ star rated caregivers in')} {locationName} {t('yet')}.
+              </p>
+            </div>
           ) : (
             <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-8 text-center space-y-3">
               <MapPin className="w-8 h-8 text-slate-300 mx-auto" />
