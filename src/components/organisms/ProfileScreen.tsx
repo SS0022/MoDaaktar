@@ -10,7 +10,7 @@ import { Badge, Button, WhatsAppButton, WhatsAppIcon } from '@/src/components/at
 import { ToastBanner, ToastState } from '@/src/components/atoms/Toast';
 import { cn } from '@/src/lib/utils';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useState, useEffect, FormEvent } from 'react';
+import { useState, useEffect, useId, FormEvent } from 'react';
 import { Share } from '@capacitor/share';
 import { useLang } from '@/src/i18n';
 import { useBackOnline } from '@/src/hooks/useOnlineStatus';
@@ -1221,11 +1221,10 @@ export default function ProfileScreen() {
                         c ? cn(c.tileBg, c.tileBorder) : "bg-white border-slate-200 hover:border-slate-300"
                       )}
                     >
-                      <Heart
-                        className={cn(
-                          "w-6 h-6 transition-colors",
-                          c ? cn(c.fill, c.text) : "text-slate-300"
-                        )}
+                      <GradientHeart
+                        level={selectedStar}
+                        empty={heart > selectedStar}
+                        className="w-6 h-6"
                       />
                     </button>
                   );
@@ -1699,6 +1698,51 @@ function PencilIcon() {
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-primary">
       <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
       <path d="m15 5 4 4" />
+    </svg>
+  );
+}
+
+// Gradient stops per rating level, matching the rating palette
+// (1 = rose, 2 = red, 3 = orange, 4-5 = green).
+const HEART_GRADIENTS: Record<number, { from: string; to: string; rim: string }> = {
+  1: { from: '#FDA4AF', to: '#E11D48', rim: '#BE123C' },
+  2: { from: '#FCA5A5', to: '#DC2626', rim: '#B91C1C' },
+  3: { from: '#FDBA74', to: '#EA580C', rim: '#C2410C' },
+  4: { from: '#6EE7B7', to: '#059669', rim: '#047857' },
+  5: { from: '#34D399', to: '#047857', rim: '#065F46' },
+};
+const EMPTY_HEART_GRADIENT = { from: '#F5F3FF', to: '#DDD6FE', rim: '#C4B5FD' };
+
+// 3D-look heart: vertical light-to-dark gradient, darker rim, glossy
+// highlight and a soft drop shadow. Used in the rate widget.
+function GradientHeart({ level, empty = false, className }: { level: number; empty?: boolean; className?: string }) {
+  const rawId = useId();
+  const gradId = `heart-grad-${rawId.replace(/[^a-zA-Z0-9]/g, '')}`;
+  const g = empty ? EMPTY_HEART_GRADIENT : (HEART_GRADIENTS[level] || HEART_GRADIENTS[4]);
+  return (
+    <svg viewBox="0 0 24 24" className={cn('drop-shadow-[0_1px_1.5px_rgba(15,23,42,0.28)]', className)} aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0.35" y2="1">
+          <stop offset="0%" stopColor={g.from} />
+          <stop offset="100%" stopColor={g.to} />
+        </linearGradient>
+      </defs>
+      <path
+        d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"
+        fill={`url(#${gradId})`}
+        stroke={g.rim}
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <ellipse
+        cx="8.6"
+        cy="7.4"
+        rx="2.7"
+        ry="1.5"
+        fill="#fff"
+        opacity={empty ? 0.8 : 0.4}
+        transform="rotate(-22 8.6 7.4)"
+      />
     </svg>
   );
 }
