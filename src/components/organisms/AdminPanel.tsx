@@ -198,7 +198,6 @@ export default function AdminPanel() {
       label: 'Staff',
       icon: Users,
       subItems: [
-        { id: 'my_profile', label: 'My Profile', icon: UserCircle },
         { id: 'staff', label: 'Staff Management', icon: UserPlus },
         { id: 'staff_profile', label: 'Staff Profile', icon: UserCircle },
         { id: 'roles', label: 'Role & Permission', icon: Lock },
@@ -247,8 +246,14 @@ export default function AdminPanel() {
     },
   ];
 
-  // Breadcrumb trail for the currently active menu section
-  const activePath = useMemo(() => findMenuPath(menuStructure, activeMenu) ?? [], [activeMenu]);
+  // Breadcrumb trail for the currently active menu section. 'my_profile' is
+  // opened from the sidebar footer chip, not the menu, so give it a static crumb.
+  const activePath = useMemo(() => {
+    const found = findMenuPath(menuStructure, activeMenu);
+    if (found) return found;
+    if (activeMenu === 'my_profile') return [{ id: 'my_profile', label: 'My Profile' } as MenuItem];
+    return [];
+  }, [activeMenu]);
 
   // Permission required per menu section; group headers show when any child is visible.
   const MENU_PERMISSIONS: Record<string, string> = {
@@ -595,7 +600,13 @@ export default function AdminPanel() {
           "flex items-center rounded-2xl bg-white/10 border border-white/10 p-2.5 transition-all",
           !sidebarOpen && !mobileSidebarOpen ? "lg:flex-col lg:gap-2.5 lg:p-2" : "justify-between gap-2.5"
         )}>
-          <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setActiveMenu('my_profile')}
+            title="My Profile"
+            aria-label="Open My Profile"
+            className="flex items-center gap-2.5 min-w-0 flex-1 rounded-xl text-left hover:bg-white/10 transition-colors -mx-1 px-1 py-0.5"
+          >
             <div className="w-8 h-8 rounded-xl bg-white/20 border border-white/15 flex items-center justify-center font-bold text-xs text-white shrink-0">
               {adminInitials}
             </div>
@@ -603,7 +614,7 @@ export default function AdminPanel() {
               <p className="text-xs font-bold text-white truncate leading-tight">{adminDisplayName}</p>
               <p className="text-2xs font-medium text-white/60 truncate leading-tight mt-0.5">Superadmin</p>
             </div>
-          </div>
+          </button>
           <Tooltip content="Logout" side="top">
             <button
               type="button"
