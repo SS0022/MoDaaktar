@@ -5683,7 +5683,11 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(APP_ROOT, 'dist');
+    // When running the bundled build, APP_ROOT is dist-server/ and the static
+    // site lives in the sibling dist/; when running from source (tsx), APP_ROOT
+    // is the project root which already contains dist/.
+    const localDist = path.join(APP_ROOT, 'dist');
+    const distPath = fs.existsSync(localDist) ? localDist : path.join(APP_ROOT, '..', 'dist');
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
