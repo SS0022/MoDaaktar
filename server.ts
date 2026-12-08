@@ -5683,11 +5683,26 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    // When running the bundled build, APP_ROOT is dist-server/ and the static
-    // site lives in the sibling dist/; when running from source (tsx), APP_ROOT
-    // is the project root which already contains dist/.
-    const localDist = path.join(APP_ROOT, 'dist');
-    const distPath = fs.existsSync(localDist) ? localDist : path.join(APP_ROOT, '..', 'dist');
+    // Resolve the built frontend (dist/ with index.html) from candidate
+    // locations: dev/source runs have it under APP_ROOT; bundled runs on
+    // hosts like Hostinger may keep it as a sibling of dist-server/, under
+    // the process cwd, or in public_html. Logging the choice makes a
+    // missing-frontend deploy diagnosable from the app's stderr log.
+    const candidates = [
+      path.join(APP_ROOT, 'dist'),
+      path.join(APP_ROOT, '..', 'dist'),
+      path.join(process.cwd(), 'dist'),
+      path.join(process.cwd(), '..', 'dist'),
+      path.join(process.cwd(), '..', 'public_html', 'dist'),
+    ];
+    const distPath = candidates.find((c) => fs.existsSync(path.join(c, 'index.html')))
+      ?? path.join(APP_ROOT, '..', 'dist');
+    console.log(
+      `[static] serving SPA from: ${distPath}`,
+      fs.existsSync(path.join(distPath, 'index.html'))
+        ? '(index.html found)'
+        : '(WARNING: index.html NOT found — pages will 404)'
+    );
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
