@@ -18,7 +18,7 @@ interface StaffManagerProps {
 
 const emptyForm = {
   id: 0, name: '', email: '', password: '', role_id: '',
-  phone: '', designation: '', department: '', joined_on: '', address: '',
+  phone: '', designation: '', department: '', joined_on: '', address: '', photo: '',
 };
 
 export default function StaffManager({ showConfirm, showAlert, myEmail, canManage }: StaffManagerProps) {
@@ -74,12 +74,25 @@ export default function StaffManager({ showConfirm, showAlert, myEmail, canManag
       role_id: s.role_id ? String(s.role_id) : '',
       phone: s.phone || '', designation: s.designation || '', department: s.department || '',
       joined_on: s.joined_on ? String(s.joined_on).slice(0, 10) : '', address: s.address || '',
+      photo: s.photo || '',
     });
     setShowForm(true);
   };
 
   const handleFormChange = (e: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
+  };
+
+  const handlePhoto = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showAlert('Image Too Large', 'Please pick an image under 2 MB.', 'danger');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setForm((prev) => ({ ...prev, photo: String(reader.result || '') }));
+    reader.readAsDataURL(file);
   };
 
   const handleSave = async (e: FormEvent) => {
@@ -91,7 +104,7 @@ export default function StaffManager({ showConfirm, showAlert, myEmail, canManag
         name: form.name, email: form.email, role_id: form.role_id || null,
         phone: form.phone || null, designation: form.designation || null,
         department: form.department || null, joined_on: form.joined_on || null,
-        address: form.address || null,
+        address: form.address || null, photo: form.photo || null,
       };
       if (!isEdit) body.password = form.password;
       const res = await fetch(isEdit ? `/api/admin/staff/${form.id}` : '/api/admin/staff', {
@@ -306,6 +319,18 @@ export default function StaffManager({ showConfirm, showAlert, myEmail, canManag
               <button type="button" onClick={() => setShowForm(false)} aria-label="Close" className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 transition-all"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-2xs font-black uppercase tracking-wider text-slate-400 mb-1">Photo</label>
+                <div className="flex items-center gap-2">
+                  <label className="h-9 px-3 inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 transition-all cursor-pointer">
+                    Choose image
+                    <input type="file" accept="image/*" onChange={handlePhoto} className="hidden" />
+                  </label>
+                  {form.photo && (
+                    <button type="button" onClick={() => setForm((p) => ({ ...p, photo: '' }))} aria-label="Remove photo" className="p-1.5 rounded-lg text-slate-400 hover:text-emergency hover:bg-emergency/10 transition-all"><X className="w-3.5 h-3.5" /></button>
+                  )}
+                </div>
+              </div>
               <div className="sm:col-span-2">
                 <label className="block text-2xs font-black uppercase tracking-wider text-slate-400 mb-1">Name *</label>
                 <input name="name" required value={form.name} onChange={handleFormChange} className="w-full h-9 px-3 text-xs font-medium bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" />

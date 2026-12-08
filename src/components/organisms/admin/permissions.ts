@@ -13,7 +13,6 @@ export const PERMISSION_CATALOG_FALLBACK: Record<string, string[]> = {
   'App Config': ['app_config.manage'],
   'Settings': ['settings.manage'],
   'Staff': ['staff.view', 'staff.manage'],
-  'Staff Profile': ['staff_profile.view', 'staff_profile.manage'],
   'Roles & Permissions': ['roles.manage'],
 };
 
@@ -32,8 +31,6 @@ export const PERMISSION_LABELS: Record<string, string> = {
   'settings.manage': 'Manage settings',
   'staff.view': 'View staff',
   'staff.manage': 'Manage staff',
-  'staff_profile.view': 'View staff profiles',
-  'staff_profile.manage': 'Manage staff profiles',
   'roles.manage': 'Manage roles & permissions',
 };
 

@@ -42,7 +42,6 @@ import { BeneficiaryManager } from './admin/BeneficiaryManager';
 import { ContactAnalyticsManager } from './admin/ContactAnalyticsManager';
 import { RatingModerationManager } from './admin/RatingModerationManager';
 import StaffManager from './admin/StaffManager';
-import StaffProfileManager from './admin/StaffProfileManager';
 import RolesManager from './admin/RolesManager';
 import MyProfile from './admin/MyProfile';
 import { hasPermission } from './admin/permissions';
@@ -199,7 +198,6 @@ export default function AdminPanel() {
       icon: Users,
       subItems: [
         { id: 'staff', label: 'Staff Management', icon: UserPlus },
-        { id: 'staff_profile', label: 'Staff Profile', icon: UserCircle },
         { id: 'roles', label: 'Role & Permission', icon: Lock },
       ]
     },
@@ -266,7 +264,6 @@ export default function AdminPanel() {
     app_config: 'app_config.manage',
     settings: 'settings.manage',
     staff: 'staff.view',
-    staff_profile: 'staff_profile.view',
     roles: 'roles.manage',
   };
 
@@ -755,8 +752,6 @@ export default function AdminPanel() {
               <StaffManager showConfirm={showConfirm} showAlert={showAlert} myEmail={adminEmail} canManage={can('staff.manage')} />
             ) : activeMenu === 'roles' ? (
               <RolesManager showConfirm={showConfirm} showAlert={showAlert} />
-            ) : activeMenu === 'staff_profile' ? (
-              <StaffProfileManager showConfirm={showConfirm} showAlert={showAlert} canManage={can('staff_profile.manage')} />
             ) : activeMenu === 'org_settings' ? (
               <OrgSettingsManager showConfirm={showConfirm} showAlert={showAlert} />
             ) : activeMenu === 'smtp_settings' ? (

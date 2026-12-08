@@ -278,7 +278,6 @@ export async function createApp() {
     'App Config': ['app_config.manage'],
     'Settings': ['settings.manage'],
     'Staff': ['staff.view', 'staff.manage'],
-    'Staff Profile': ['staff_profile.view', 'staff_profile.manage'],
     'Roles & Permissions': ['roles.manage'],
   };
 
