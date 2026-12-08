@@ -55,6 +55,34 @@ function EmailTemplatesManager({ showConfirm, showAlert }: { showConfirm: any, s
       subject: 'Reset Your Password',
       body: 'Hello {{name}},\n\nYou requested a password reset. Click the link below to set a new password:\n\n{{reset_link}}\n\nIf you didn\'t request this, please ignore this email.',
       description: 'Standard security mail for password recovery.'
+    },
+    {
+      id: 'staff_invitation',
+      name: 'Staff Invitation',
+      subject: 'You have been added to [OrgName] - Admin Panel',
+      body: 'Hello {{name}},\n\nAn account has been created for you on the [OrgName] admin panel.\n\nRole: {{role}}\nEmail: {{email}}\nTemporary password: {{password}}\n\nPlease sign in and change your password from your staff profile.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to new staff members when an admin creates their account.'
+    },
+    {
+      id: 'staff_password_reset',
+      name: 'Staff Password Reset',
+      subject: 'Your Admin Panel Password Was Reset',
+      body: 'Hello {{name}},\n\nYour admin panel password has been reset by an administrator.\n\nEmail: {{email}}\nTemporary password: {{password}}\n\nIf you did not expect this, contact your administrator immediately.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to staff when an admin resets their password.'
+    },
+    {
+      id: 'staff_role_updated',
+      name: 'Staff Role Updated',
+      subject: 'Your Role Has Been Updated - [OrgName]',
+      body: 'Hello {{name}},\n\nYour role on the [OrgName] admin panel has been updated to: {{role}}.\n\nYour access has changed accordingly. Sign in to review your new permissions.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to staff when their role or permissions change.'
+    },
+    {
+      id: 'staff_deactivated',
+      name: 'Staff Deactivated',
+      subject: 'Your Admin Panel Access Has Been Deactivated',
+      body: 'Hello {{name}},\n\nYour access to the [OrgName] admin panel has been deactivated by an administrator.\n\nIf you believe this is a mistake, please contact your administrator.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to staff when their account is deactivated.'
     }
   ];
 

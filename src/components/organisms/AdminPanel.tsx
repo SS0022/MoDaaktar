@@ -14,7 +14,7 @@ import { Badge, BrandAssetImage, Checkbox, WhatsAppIcon, Button, VerifySwitch, F
 import PreloaderScreen from '@/src/components/atoms/Preloader';
 import { Tooltip } from '@/src/components/atoms/Tooltip';
 import { DatePicker, TimePicker, DateTimePicker } from '@/src/components/atoms/DateTimePicker';
-import { useState, useEffect, useMemo, FormEvent, FC, ChangeEvent, useRef, Fragment } from 'react';
+import { useState, useEffect, useMemo, FormEvent, FC, ChangeEvent, useRef, Fragment, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { cn, formatDate, formatDateTime, percent, mapCaregiverData, DEFAULT_ADMIN_EMAIL } from '@/src/lib/utils';
 import { useNavigate } from 'react-router-dom';
@@ -41,6 +41,10 @@ import { NotificationManager } from './admin/NotificationManager';
 import { BeneficiaryManager } from './admin/BeneficiaryManager';
 import { ContactAnalyticsManager } from './admin/ContactAnalyticsManager';
 import { RatingModerationManager } from './admin/RatingModerationManager';
+import StaffManager from './admin/StaffManager';
+import StaffProfileManager from './admin/StaffProfileManager';
+import RolesManager from './admin/RolesManager';
+import { hasPermission } from './admin/permissions';
 
 
 export default function AdminPanel() {
@@ -49,6 +53,10 @@ export default function AdminPanel() {
   const [dbStatus, setDbStatus] = useState<'checking' | 'connected' | 'error' | 'not_configured'>('checking');
   const [errorMessage, setErrorMessage] = useState('');
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  // Effective permissions from /api/admin/me. null = not loaded yet (UI fails
+  // open; the server enforces the real permissions).
+  const [myPermissions, setMyPermissions] = useState<string[] | '*' | null>(null);
+  const can = useCallback((perm: string) => hasPermission(myPermissions, perm), [myPermissions]);
   const [authReady, setAuthReady] = useState(false);
   const sidebarStorageKey = `admin_sidebar_open_${(localStorage.getItem('admin_email') || DEFAULT_ADMIN_EMAIL).toLowerCase()}`;
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
@@ -185,6 +193,16 @@ export default function AdminPanel() {
     { id: 'contact_analytics', label: 'Contact Analytics', icon: Icons.BarChart3 },
     { id: 'ratings', label: 'Ratings', icon: Icons.Star },
     {
+      id: 'staff_group',
+      label: 'Staff',
+      icon: Users,
+      subItems: [
+        { id: 'staff', label: 'Staff Management', icon: UserPlus },
+        { id: 'staff_profile', label: 'Staff Profile', icon: UserCircle },
+        { id: 'roles', label: 'Role & Permission', icon: Lock },
+      ]
+    },
+    {
       id: 'app_config',
       label: 'App Config',
       icon: Database,
@@ -230,12 +248,50 @@ export default function AdminPanel() {
   // Breadcrumb trail for the currently active menu section
   const activePath = useMemo(() => findMenuPath(menuStructure, activeMenu) ?? [], [activeMenu]);
 
+  // Permission required per menu section; group headers show when any child is visible.
+  const MENU_PERMISSIONS: Record<string, string> = {
+    verification: 'dashboard.view',
+    beneficiaries: 'beneficiaries.view',
+    caregivers: 'caregivers.view',
+    notifications: 'notifications.view',
+    contact_analytics: 'contact_analytics.view',
+    ratings: 'ratings.moderate',
+    app_config: 'app_config.manage',
+    settings: 'settings.manage',
+    staff_group: 'staff.view',
+    staff: 'staff.view',
+    staff_profile: 'staff_profile.view',
+    roles: 'roles.manage',
+  };
+
+  const filterMenuByPermissions = (items: MenuItem[]): MenuItem[] =>
+    items
+      .map((item) => {
+        if (item.subItems) {
+          const subs = filterMenuByPermissions(item.subItems);
+          return subs.length > 0 ? { ...item, subItems: subs } : null;
+        }
+        const perm = MENU_PERMISSIONS[item.id];
+        return !perm || can(perm) ? item : null;
+      })
+      .filter(Boolean) as MenuItem[];
+
+  const visibleMenuStructure = useMemo(() => {
+    if (myPermissions === null || myPermissions === '*') return menuStructure;
+    return filterMenuByPermissions(menuStructure);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myPermissions, menuStructure]);
+
   useEffect(() => {
     const token = localStorage.getItem('admin_token');
     const email = localStorage.getItem('admin_email');
 
     if (token && email) {
       setIsSuperAdmin(true);
+      fetch('/api/admin/me')
+        .then((r) => r.json())
+        .then((j) => { if (j?.status === 'success' && j.data?.permissions) setMyPermissions(j.data.permissions); })
+        .catch(() => {});
     } else {
       setIsSuperAdmin(false);
       navigate('/admin');
@@ -514,7 +570,7 @@ export default function AdminPanel() {
 
       <div className="flex-1 overflow-y-auto px-4 custom-scrollbar pb-4">
         <nav className="space-y-1">
-          {menuStructure.map((item) => (
+          {visibleMenuStructure.map((item) => (
             <SidebarMenuItem
               key={item.id}
               item={item}
@@ -681,6 +737,12 @@ export default function AdminPanel() {
                 expandedMenus={expandedMenus}
                 setExpandedMenus={setExpandedMenus}
               />
+            ) : activeMenu === 'staff' ? (
+              <StaffManager showConfirm={showConfirm} showAlert={showAlert} myEmail={adminEmail} canManage={can('staff.manage')} />
+            ) : activeMenu === 'roles' ? (
+              <RolesManager showConfirm={showConfirm} showAlert={showAlert} />
+            ) : activeMenu === 'staff_profile' ? (
+              <StaffProfileManager showConfirm={showConfirm} showAlert={showAlert} canManage={can('staff_profile.manage')} />
             ) : activeMenu === 'org_settings' ? (
               <OrgSettingsManager showConfirm={showConfirm} showAlert={showAlert} />
             ) : activeMenu === 'smtp_settings' ? (

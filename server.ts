@@ -264,6 +264,72 @@ export async function createApp() {
     next();
   };
 
+  // --- STAFF / ROLE PERMISSIONS ---
+  // Permission keys grouped by area of the admin panel. A role stores a JSON
+  // array of these keys; '*' grants everything (Super Admin). Admins with no
+  // role (role_id NULL) are treated as Super Admins.
+  const PERMISSION_CATALOG: Record<string, string[]> = {
+    'Dashboard': ['dashboard.view'],
+    'Beneficiaries': ['beneficiaries.view', 'beneficiaries.manage'],
+    'Caregivers': ['caregivers.view', 'caregivers.verify', 'caregivers.manage'],
+    'Notifications': ['notifications.view', 'notifications.manage'],
+    'Contact Analytics': ['contact_analytics.view'],
+    'Ratings': ['ratings.moderate'],
+    'App Config': ['app_config.manage'],
+    'Settings': ['settings.manage'],
+    'Staff': ['staff.view', 'staff.manage'],
+    'Staff Profile': ['staff_profile.view', 'staff_profile.manage'],
+    'Roles & Permissions': ['roles.manage'],
+  };
+
+  // Resolve an admin email to its account, role and effective permission list.
+  const loadAdminAccess = async (email: string) => {
+    const pool = getPool();
+    if (!pool) return null;
+    const [rows]: any = await pool.query(
+      `SELECT a.id, a.email, a.name, a.role_id, a.is_active, r.name AS role_name, r.permissions AS role_permissions
+       FROM md_admins a LEFT JOIN md_roles r ON r.id = a.role_id
+       WHERE a.email = ? LIMIT 1`,
+      [email]
+    );
+    if (!rows?.length) return null;
+    const admin = rows[0];
+    let permissions: string[] | '*';
+    if (!admin.role_id || admin.role_name === 'Super Admin') {
+      permissions = '*';
+    } else {
+      let parsed: any = [];
+      try { parsed = JSON.parse(admin.role_permissions || '[]'); } catch (e) { parsed = []; }
+      permissions = Array.isArray(parsed) ? parsed.map(String) : [];
+    }
+    return { admin, permissions };
+  };
+
+  const adminHasPerm = (permissions: string[] | '*', perm: string): boolean => {
+    if (permissions === '*') return true;
+    return permissions.includes(perm) || permissions.includes('*');
+  };
+
+  // Wrap requireAdmin with a permission check for staff-scoped endpoints.
+  const requirePerm = (perm: string) => [
+    requireAdmin,
+    async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      try {
+        const email = (req as any).admin?.email;
+        if (!email) return res.status(401).json({ status: 'error', message: 'Unauthorized' });
+        const access = await loadAdminAccess(email);
+        if (!access || !access.admin.is_active) return res.status(401).json({ status: 'error', message: 'Unauthorized' });
+        if (!adminHasPerm(access.permissions, perm)) {
+          return res.status(403).json({ status: 'error', message: 'You do not have permission to perform this action' });
+        }
+        (req as any).adminAccess = access;
+        next();
+      } catch (error: any) {
+        res.status(500).json({ status: 'error', message: error.message });
+      }
+    }
+  ];
+
   // Fields that must never leave the server
   const SENSITIVE_FIELDS = ['password_hash', 'reset_otp', 'reset_otp_expires'];
   const stripSensitive = (row: any): any => {
@@ -302,7 +368,7 @@ export async function createApp() {
       if (!mysqlPool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
       const [rows]: any = await mysqlPool.query(
-        "SELECT id, email, password, name FROM md_admins WHERE email = ? LIMIT 1",
+        "SELECT id, email, password, name, is_active FROM md_admins WHERE email = ? LIMIT 1",
         [email]
       );
 
@@ -311,6 +377,9 @@ export async function createApp() {
       }
 
       const admin = rows[0];
+      if (admin.is_active === 0) {
+        return res.status(403).json({ success: false, message: "Your account has been deactivated. Contact your administrator." });
+      }
       let passwordMatches = false;
 
       if (admin.password && String(admin.password).includes(':')) {
@@ -333,7 +402,7 @@ export async function createApp() {
       }
 
       // Issue signed session token (12h), as httpOnly cookie and in the JSON body
-      const token = signToken({ role: 'admin', email: admin.email }, 12 * 60 * 60 * 1000);
+      const token = signToken({ role: 'admin', email: admin.email, id: admin.id, name: admin.name }, 12 * 60 * 60 * 1000);
       res.cookie('admin_session', token, {
         httpOnly: true,
         // SameSite=None lets the cookie travel cross-origin once the API and
@@ -465,6 +534,350 @@ export async function createApp() {
         [trashed ? 1 : 0]
       );
       res.json({ status: "success", data: rows });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // --- STAFF MANAGEMENT ---
+  // Insert an admin-targeted in-app notification (surfaces in the header bell).
+  const notifyAdmins = async (pool: any, title: string, message: string, type: string = 'info') => {
+    try {
+      await pool.query(
+        "INSERT INTO md_notifications (title, message, type, target_type, created_at) VALUES (?, ?, ?, ?, NOW())",
+        [title, message, type, 'admin']
+      );
+    } catch (e) {}
+  };
+
+  const genTempPassword = (): string => {
+    const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    let out = '';
+    for (let i = 0; i < 10; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+    return out + '!7';
+  };
+
+  // Current admin: identity, effective permissions and staff profile.
+  app.get("/api/admin/me", requireAdmin, async (req, res) => {
+    try {
+      const email = (req as any).admin?.email;
+      const access = await loadAdminAccess(String(email || ''));
+      if (!access) return res.status(404).json({ status: "error", message: "Admin not found" });
+      const pool = getPool();
+      let profile: any = null;
+      if (pool) {
+        const [prows]: any = await pool.query("SELECT * FROM md_staff_profiles WHERE admin_id = ? LIMIT 1", [access.admin.id]);
+        profile = prows?.[0] || null;
+      }
+      res.json({
+        status: "success",
+        data: {
+          id: access.admin.id,
+          email: access.admin.email,
+          name: access.admin.name,
+          role: access.admin.role_name || (access.permissions === '*' ? 'Super Admin' : null),
+          roleId: access.admin.role_id || null,
+          permissions: access.permissions,
+          permissionCatalog: PERMISSION_CATALOG,
+          profile,
+        }
+      });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // List staff (admins + role + profile), roles and the permission catalog.
+  app.get("/api/admin/staff", ...requirePerm('staff.view'), async (req, res) => {
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [rows]: any = await pool.query(
+        `SELECT a.id, a.email, a.name, a.role_id, a.is_active,
+                r.name AS role_name,
+                p.phone, p.designation, p.department, p.address, p.photo, p.joined_on
+         FROM md_admins a
+         LEFT JOIN md_roles r ON r.id = a.role_id
+         LEFT JOIN md_staff_profiles p ON p.admin_id = a.id
+         ORDER BY a.id ASC`
+      );
+      const [roles]: any = await pool.query("SELECT id, name FROM md_roles ORDER BY name ASC");
+      res.json({ status: "success", data: rows, roles, permissionCatalog: PERMISSION_CATALOG });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Create a staff account, email the invite and notify admins in-app.
+  app.post("/api/admin/staff", ...requirePerm('staff.manage'), async (req, res) => {
+    const { name, email, password, role_id, phone, designation, department, address, photo, joined_on } = req.body;
+    if (!name || !email || !password) return res.status(400).json({ status: "error", message: "Name, email and password are required" });
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const normalizedEmail = String(email).trim().toLowerCase();
+      const [dupe]: any = await pool.query("SELECT id FROM md_admins WHERE email = ? LIMIT 1", [normalizedEmail]);
+      if (dupe.length > 0) return res.status(409).json({ status: "error", message: "An account with this email already exists" });
+      let roleId: number | null = role_id ? Number(role_id) : null;
+      if (roleId) {
+        const [roleRows]: any = await pool.query("SELECT name FROM md_roles WHERE id = ? LIMIT 1", [roleId]);
+        if (!roleRows.length) roleId = null;
+      }
+      const [result]: any = await pool.query(
+        "INSERT INTO md_admins (email, password, name, role_id, is_active) VALUES (?, ?, ?, ?, 1)",
+        [normalizedEmail, hashPassword(String(password)), String(name).trim(), roleId]
+      );
+      const staffId = result.insertId;
+      if (phone || designation || department || address || photo || joined_on) {
+        await pool.query(
+          "INSERT INTO md_staff_profiles (admin_id, phone, designation, department, address, photo, joined_on) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          [staffId, phone || null, designation || null, department || null, address || null, photo || null, joined_on || null]
+        );
+      }
+      const [roleNameRows]: any = roleId ? await pool.query("SELECT name FROM md_roles WHERE id = ?", [roleId]) : [[]];
+      const roleName = roleNameRows?.[0]?.name || 'Staff';
+      sendTemplatedEmail(pool, 'staff_invitation', normalizedEmail, {
+        name: String(name).trim(), email: normalizedEmail, password: String(password), role: roleName,
+      });
+      notifyAdmins(pool, 'Staff Added', `${name} (${normalizedEmail}) was added as ${roleName}.`);
+      res.json({ status: "success", data: { id: staffId } });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Update a staff account (role change / activation) and their profile.
+  app.put("/api/admin/staff/:id", ...requirePerm('staff.manage'), async (req, res) => {
+    const { id } = req.params;
+    const { name, email, role_id, is_active, phone, designation, department, address, photo, joined_on } = req.body;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [existing]: any = await pool.query("SELECT id, email, name, role_id, is_active FROM md_admins WHERE id = ? LIMIT 1", [id]);
+      if (!existing.length) return res.status(404).json({ status: "error", message: "Staff member not found" });
+      const before = existing[0];
+
+      if ((is_active === 0 || is_active === false) && before.email === (req as any).admin?.email) {
+        return res.status(400).json({ status: "error", message: "You cannot deactivate your own account" });
+      }
+
+      let roleId = before.role_id;
+      if (role_id !== undefined) {
+        roleId = role_id ? Number(role_id) : null;
+        if (roleId) {
+          const [roleRows]: any = await pool.query("SELECT name FROM md_roles WHERE id = ? LIMIT 1", [roleId]);
+          if (!roleRows.length) roleId = before.role_id;
+        }
+      }
+
+      const nextEmail = email !== undefined ? String(email).trim().toLowerCase() : before.email;
+      if (nextEmail !== before.email) {
+        const [dupe]: any = await pool.query("SELECT id FROM md_admins WHERE email = ? AND id != ? LIMIT 1", [nextEmail, id]);
+        if (dupe.length > 0) return res.status(409).json({ status: "error", message: "An account with this email already exists" });
+      }
+
+      await pool.query(
+        "UPDATE md_admins SET name = ?, email = ?, role_id = ?, is_active = ? WHERE id = ?",
+        [
+          name !== undefined ? String(name).trim() : before.name,
+          nextEmail,
+          roleId,
+          is_active !== undefined ? (is_active ? 1 : 0) : before.is_active,
+          id
+        ]
+      );
+
+      const profileFields = { phone, designation, department, address, photo, joined_on };
+      if (Object.values(profileFields).some((v) => v !== undefined)) {
+        const [prows]: any = await pool.query("SELECT id FROM md_staff_profiles WHERE admin_id = ? LIMIT 1", [id]);
+        if (prows.length) {
+          await pool.query(
+            `UPDATE md_staff_profiles SET
+               phone = COALESCE(?, phone), designation = COALESCE(?, designation),
+               department = COALESCE(?, department), address = COALESCE(?, address),
+               photo = COALESCE(?, photo), joined_on = COALESCE(?, joined_on)
+             WHERE admin_id = ?`,
+            [phone ?? null, designation ?? null, department ?? null, address ?? null, photo ?? null, joined_on ?? null, id]
+          );
+        } else {
+          await pool.query(
+            "INSERT INTO md_staff_profiles (admin_id, phone, designation, department, address, photo, joined_on) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [id, phone || null, designation || null, department || null, address || null, photo || null, joined_on || null]
+          );
+        }
+      }
+
+      // Event emails + in-app notifications
+      if (roleId !== before.role_id) {
+        const [roleNameRows]: any = roleId ? await pool.query("SELECT name FROM md_roles WHERE id = ?", [roleId]) : [[]];
+        const newRole = roleNameRows?.[0]?.name || 'Super Admin';
+        sendTemplatedEmail(pool, 'staff_role_updated', nextEmail, { name: before.name || nextEmail, role: newRole });
+        notifyAdmins(pool, 'Staff Role Updated', `${before.name || nextEmail}'s role changed to ${newRole}.`);
+      }
+      if (is_active !== undefined && Boolean(is_active) !== Boolean(before.is_active)) {
+        if (!is_active) {
+          sendTemplatedEmail(pool, 'staff_deactivated', nextEmail, { name: before.name || nextEmail });
+          notifyAdmins(pool, 'Staff Deactivated', `${before.name || nextEmail} (${nextEmail}) has been deactivated.`, 'alert');
+        } else {
+          notifyAdmins(pool, 'Staff Activated', `${before.name || nextEmail} (${nextEmail}) has been reactivated.`);
+        }
+      }
+
+      res.json({ status: "success" });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Reset a staff member's password and email the new temporary password.
+  app.post("/api/admin/staff/:id/reset-password", ...requirePerm('staff.manage'), async (req, res) => {
+    const { id } = req.params;
+    const password = req.body?.password || genTempPassword();
+    if (String(password).length < 6) return res.status(400).json({ status: "error", message: "Password must be at least 6 characters" });
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [rows]: any = await pool.query("SELECT id, email, name FROM md_admins WHERE id = ? LIMIT 1", [id]);
+      if (!rows.length) return res.status(404).json({ status: "error", message: "Staff member not found" });
+      const staff = rows[0];
+      await pool.query("UPDATE md_admins SET password = ? WHERE id = ?", [hashPassword(String(password)), id]);
+      sendTemplatedEmail(pool, 'staff_password_reset', staff.email, { name: staff.name || staff.email, email: staff.email, password: String(password) });
+      notifyAdmins(pool, 'Staff Password Reset', `Password was reset for ${staff.name || staff.email}.`);
+      res.json({ status: "success", data: { emailed: Boolean(String(staff.email || '').trim()) } });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // Remove a staff account permanently.
+  app.delete("/api/admin/staff/:id", ...requirePerm('staff.manage'), async (req, res) => {
+    const { id } = req.params;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [rows]: any = await pool.query("SELECT id, email, name FROM md_admins WHERE id = ? LIMIT 1", [id]);
+      if (!rows.length) return res.status(404).json({ status: "error", message: "Staff member not found" });
+      const staff = rows[0];
+      if (staff.email === (req as any).admin?.email) {
+        return res.status(400).json({ status: "error", message: "You cannot delete your own account" });
+      }
+      await pool.query("DELETE FROM md_staff_profiles WHERE admin_id = ?", [id]);
+      await pool.query("DELETE FROM md_admins WHERE id = ?", [id]);
+      notifyAdmins(pool, 'Staff Removed', `${staff.name || staff.email} was removed from the admin panel.`);
+      res.json({ status: "success" });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  // --- ROLES & PERMISSIONS ---
+  const validatePermissions = (input: any): string[] | null => {
+    if (!Array.isArray(input)) return null;
+    const valid = new Set(Object.values(PERMISSION_CATALOG).flat());
+    const out: string[] = [];
+    for (const p of input.map(String)) {
+      if (p === '*' || valid.has(p)) out.push(p);
+    }
+    return out;
+  };
+
+  app.get("/api/admin/roles", ...requirePerm('staff.view'), async (req, res) => {
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [rows]: any = await pool.query(
+        `SELECT r.*, (SELECT COUNT(*) FROM md_admins a WHERE a.role_id = r.id) AS staff_count
+         FROM md_roles r ORDER BY r.id ASC`
+      );
+      res.json({ status: "success", data: rows, permissionCatalog: PERMISSION_CATALOG });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.post("/api/admin/roles", ...requirePerm('roles.manage'), async (req, res) => {
+    const { name, description, permissions } = req.body;
+    if (!name || !String(name).trim()) return res.status(400).json({ status: "error", message: "Role name is required" });
+    const perms = validatePermissions(permissions);
+    if (perms === null) return res.status(400).json({ status: "error", message: "Permissions must be an array" });
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [dupe]: any = await pool.query("SELECT id FROM md_roles WHERE name = ? LIMIT 1", [String(name).trim()]);
+      if (dupe.length > 0) return res.status(409).json({ status: "error", message: "A role with this name already exists" });
+      const [result]: any = await pool.query(
+        "INSERT INTO md_roles (name, description, permissions) VALUES (?, ?, ?)",
+        [String(name).trim(), description || null, JSON.stringify(perms)]
+      );
+      notifyAdmins(pool, 'Role Created', `Role "${String(name).trim()}" was created.`);
+      res.json({ status: "success", data: { id: result.insertId } });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.put("/api/admin/roles/:id", ...requirePerm('roles.manage'), async (req, res) => {
+    const { id } = req.params;
+    const { name, description, permissions } = req.body;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [rows]: any = await pool.query("SELECT * FROM md_roles WHERE id = ? LIMIT 1", [id]);
+      if (!rows.length) return res.status(404).json({ status: "error", message: "Role not found" });
+      const role = rows[0];
+      const isSuperAdminRole = role.name === 'Super Admin';
+
+      let perms = role.permissions;
+      if (permissions !== undefined) {
+        if (isSuperAdminRole) {
+          return res.status(400).json({ status: "error", message: "The Super Admin role always keeps full access" });
+        }
+        const validated = validatePermissions(permissions);
+        if (validated === null) return res.status(400).json({ status: "error", message: "Permissions must be an array" });
+        perms = JSON.stringify(validated);
+      }
+
+      let nextName = role.name;
+      if (name !== undefined) {
+        if (isSuperAdminRole && String(name).trim() !== role.name) {
+          return res.status(400).json({ status: "error", message: "The Super Admin role cannot be renamed" });
+        }
+        nextName = String(name).trim();
+        if (!nextName) return res.status(400).json({ status: "error", message: "Role name is required" });
+        const [dupe]: any = await pool.query("SELECT id FROM md_roles WHERE name = ? AND id != ? LIMIT 1", [nextName, id]);
+        if (dupe.length > 0) return res.status(409).json({ status: "error", message: "A role with this name already exists" });
+      }
+
+      await pool.query(
+        "UPDATE md_roles SET name = ?, description = ?, permissions = ? WHERE id = ?",
+        [nextName, description !== undefined ? description : role.description, perms, id]
+      );
+      if (perms !== role.permissions) {
+        notifyAdmins(pool, 'Role Updated', `Permissions for role "${nextName}" were updated.`);
+      }
+      res.json({ status: "success" });
+    } catch (error: any) {
+      res.status(500).json({ status: "error", message: error.message });
+    }
+  });
+
+  app.delete("/api/admin/roles/:id", ...requirePerm('roles.manage'), async (req, res) => {
+    const { id } = req.params;
+    try {
+      const pool = getPool();
+      if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
+      const [rows]: any = await pool.query("SELECT name FROM md_roles WHERE id = ? LIMIT 1", [id]);
+      if (!rows.length) return res.status(404).json({ status: "error", message: "Role not found" });
+      if (rows[0].name === 'Super Admin') {
+        return res.status(400).json({ status: "error", message: "The Super Admin role cannot be deleted" });
+      }
+      const [inUse]: any = await pool.query("SELECT COUNT(*) as count FROM md_admins WHERE role_id = ?", [id]);
+      if (inUse[0].count > 0) {
+        return res.status(409).json({ status: "error", message: `This role is assigned to ${inUse[0].count} staff member(s). Reassign them first.` });
+      }
+      await pool.query("DELETE FROM md_roles WHERE id = ?", [id]);
+      notifyAdmins(pool, 'Role Deleted', `Role "${rows[0].name}" was deleted.`);
+      res.json({ status: "success" });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
     }
@@ -913,7 +1326,9 @@ export async function createApp() {
         { name: "md_hospital_facilities", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(255), facility_type_id INT, description TEXT)` },
         { name: "md_smtp_settings", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, host VARCHAR(255), port INT, username VARCHAR(255), password VARCHAR(255), encryption VARCHAR(50), from_name VARCHAR(255), from_email VARCHAR(255))` },
         { name: "md_backups", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, filename VARCHAR(255), size VARCHAR(50), type VARCHAR(20), status VARCHAR(20) DEFAULT 'success', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)` },
-        { name: "md_admins", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(255) UNIQUE, password VARCHAR(255), name VARCHAR(255))` },
+        { name: "md_admins", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(255) UNIQUE, password VARCHAR(255), name VARCHAR(255), role_id INT NULL, is_active TINYINT(1) DEFAULT 1)` },
+        { name: "md_roles", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) UNIQUE, description TEXT, permissions LONGTEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)` },
+        { name: "md_staff_profiles", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, admin_id INT UNIQUE, phone VARCHAR(30), designation VARCHAR(120), department VARCHAR(120), address TEXT, photo LONGTEXT, joined_on DATE NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)` },
         { name: "md_caregivers", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, mobile VARCHAR(20) UNIQUE, caregiver_type_id INT, is_active TINYINT(1) DEFAULT 1, is_verified TINYINT(1) DEFAULT 0, is_deleted TINYINT(1) DEFAULT 0, deleted_at TIMESTAMP NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)` },
         { name: "md_caregiver_individual_profiles", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT UNIQUE, salutation_id INT, first_name VARCHAR(100), last_name VARCHAR(100), email VARCHAR(255), whatsapp VARCHAR(20), date_of_birth DATE, gender VARCHAR(20), blood_group_id INT, pincode VARCHAR(10), address TEXT, city VARCHAR(100), district VARCHAR(100), state VARCHAR(100), experience_years VARCHAR(100), profession VARCHAR(255), registration_number VARCHAR(100), profile_photo LONGTEXT)` },
         { name: "md_caregiver_business_profiles", schema: `(id INT AUTO_INCREMENT PRIMARY KEY, caregiver_id INT UNIQUE, business_name VARCHAR(255), email VARCHAR(255), pincode VARCHAR(10), address TEXT, city VARCHAR(100), district VARCHAR(100), state VARCHAR(100), license_number VARCHAR(100), logo LONGTEXT)` },
@@ -1091,6 +1506,24 @@ export async function createApp() {
         if (!columnNames.includes('is_active') && !table.name.includes('profiles') && table.name !== 'md_admins' && table.name !== 'md_backups' && table.name !== 'md_smtp_settings') {
           await pool.query(`ALTER TABLE ${table.name} ADD COLUMN is_active TINYINT(1) DEFAULT 1`);
         }
+        if (table.name === 'md_admins') {
+          if (!columnNames.includes('role_id')) {
+            await pool.query(`ALTER TABLE md_admins ADD COLUMN role_id INT NULL`);
+          }
+          if (!columnNames.includes('is_active')) {
+            await pool.query(`ALTER TABLE md_admins ADD COLUMN is_active TINYINT(1) DEFAULT 1`);
+          }
+        }
+
+        if (table.name === 'md_roles') {
+          if (!columnNames.includes('description')) {
+            await pool.query(`ALTER TABLE md_roles ADD COLUMN description TEXT`);
+          }
+          if (!columnNames.includes('permissions')) {
+            await pool.query(`ALTER TABLE md_roles ADD COLUMN permissions LONGTEXT`);
+          }
+        }
+
         if (table.name === 'md_org_settings') {
           if (!columnNames.includes('test_mode')) {
             await pool.query(`ALTER TABLE md_org_settings ADD COLUMN test_mode TINYINT(1) DEFAULT 0`);
@@ -1130,7 +1563,7 @@ export async function createApp() {
             await pool.query(`UPDATE ${table.name} SET is_deleted = 0 WHERE is_deleted IS NULL`);
           }
         }
-        if (!columnNames.includes('sort_order') && !['md_beneficiaries', 'md_pincodes', 'md_admins', 'md_caregivers', 'md_caregiver_individual_profiles', 'md_caregiver_business_profiles', 'md_backups', 'md_smtp_settings', 'md_email_templates'].includes(table.name)) {
+        if (!columnNames.includes('sort_order') && !['md_beneficiaries', 'md_pincodes', 'md_admins', 'md_roles', 'md_staff_profiles', 'md_caregivers', 'md_caregiver_individual_profiles', 'md_caregiver_business_profiles', 'md_backups', 'md_smtp_settings', 'md_email_templates'].includes(table.name)) {
           await pool.query(`ALTER TABLE ${table.name} ADD COLUMN sort_order INT DEFAULT 0`);
         }
         
@@ -1432,6 +1865,20 @@ export async function createApp() {
         if (userCheck[0].count === 0) {
           await pool.query(`INSERT INTO md_admins (email, password, name) VALUES ('kumarsujit24@gmail.com', 'Admin@123', 'Sujit Kumar')`);
         }
+      }
+
+      // Populate default roles. Seeded admins keep role_id NULL, which the
+      // permission layer treats as Super Admin ('*').
+      const [roleCheck]: any = await pool.query("SELECT COUNT(*) as count FROM md_roles");
+      if (roleCheck[0].count === 0) {
+        await pool.query(
+          `INSERT INTO md_roles (name, description, permissions) VALUES (?, ?, ?)`,
+          ['Super Admin', 'Full access to every module in the admin panel.', JSON.stringify(['*'])]
+        );
+        await pool.query(
+          `INSERT INTO md_roles (name, description, permissions) VALUES (?, ?, ?)`,
+          ['Staff', 'Day-to-day operations: view beneficiaries and caregivers, manage notifications.', JSON.stringify(['dashboard.view', 'beneficiaries.view', 'caregivers.view', 'notifications.view', 'notifications.manage'])]
+        );
       }
 
       // Populate default caregiver types - already defined at top of syncTables
@@ -2271,6 +2718,30 @@ export async function createApp() {
       subject: 'Reset Your Password',
       body: 'Hello {{name}},\n\nYou requested a password reset. Click the link below to set a new password:\n\n{{reset_link}}\n\nIf you didn\'t request this, please ignore this email.',
       description: 'Standard security mail for password recovery.'
+    },
+    staff_invitation: {
+      name: 'Staff Invitation',
+      subject: 'You have been added to [OrgName] - Admin Panel',
+      body: 'Hello {{name}},\n\nAn account has been created for you on the [OrgName] admin panel.\n\nRole: {{role}}\nEmail: {{email}}\nTemporary password: {{password}}\n\nPlease sign in and change your password from your staff profile.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to new staff members when an admin creates their account.'
+    },
+    staff_password_reset: {
+      name: 'Staff Password Reset',
+      subject: 'Your Admin Panel Password Was Reset',
+      body: 'Hello {{name}},\n\nYour admin panel password has been reset by an administrator.\n\nEmail: {{email}}\nTemporary password: {{password}}\n\nIf you did not expect this, contact your administrator immediately.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to staff when an admin resets their password.'
+    },
+    staff_role_updated: {
+      name: 'Staff Role Updated',
+      subject: 'Your Role Has Been Updated - [OrgName]',
+      body: 'Hello {{name}},\n\nYour role on the [OrgName] admin panel has been updated to: {{role}}.\n\nYour access has changed accordingly. Sign in to review your new permissions.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to staff when their role or permissions change.'
+    },
+    staff_deactivated: {
+      name: 'Staff Deactivated',
+      subject: 'Your Admin Panel Access Has Been Deactivated',
+      body: 'Hello {{name}},\n\nYour access to the [OrgName] admin panel has been deactivated by an administrator.\n\nIf you believe this is a mistake, please contact your administrator.\n\nRegards,\nTeam [OrgName]',
+      description: 'Sent to staff when their account is deactivated.'
     }
   };
 
