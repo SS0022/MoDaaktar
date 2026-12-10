@@ -1,8 +1,23 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
+import {Capacitor} from '@capacitor/core';
 import App from './App.tsx';
 import './index.css';
 import './lib/api';
+
+// In the native Android/iOS app the PWA service worker has no job (assets
+// load locally) and can serve stale caches inside the WebView — unregister
+// it and drop its caches there.
+if (Capacitor.isNativePlatform() && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations()
+    .then((regs) => regs.forEach((r) => r.unregister()))
+    .catch(() => { });
+  if ('caches' in window) {
+    caches.keys()
+      .then((keys) => keys.forEach((k) => caches.delete(k)))
+      .catch(() => { });
+  }
+}
 
 // One-time migration: the GPS location label was renamed from
 // 'Current GPS Location' to 'Your Current Location'; upgrade any
