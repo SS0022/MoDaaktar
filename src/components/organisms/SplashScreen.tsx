@@ -27,8 +27,9 @@ export default function SplashScreen() {
       if (userType && userId) {
         return '/home';
       }
-      const adminToken = localStorage.getItem('admin_token');
-      if (adminToken) return '/admin/verify';
+      // Session rides the httpOnly cookie; localStorage keeps only the email marker.
+      const adminEmail = localStorage.getItem('admin_email');
+      if (adminEmail) return '/admin/verify';
       return '/login';
     } catch (e) {
       console.error("Navigation error:", e);

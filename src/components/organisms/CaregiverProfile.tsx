@@ -217,14 +217,17 @@ export default function CaregiverProfile() {
     if (!caregiverId) return;
     setLoading(true);
     try {
+      // Owner token scopes the bookings list to this caregiver.
+      const authToken = localStorage.getItem('auth_token') || '';
+      const authHeaders = authToken ? { 'X-Auth-Token': authToken } : undefined;
       const [pRes, ctRes, qRes, spRes, stRes, bgRes, bkRes, dtRes, dsRes, ftRes, facRes, docRes, cityRes, salRes] = await Promise.all([
-        fetch(`/api/caregivers/${caregiverId}?includeInactive=true`),
+        fetch(`/api/caregivers/${caregiverId}?includeInactive=true`, { headers: authHeaders }),
         fetch('/api/caregiver-types'),
         fetch('/api/qualifications'),
         fetch('/api/specialities'),
         fetch('/api/speciality-types'),
         fetch('/api/blood-groups'),
-        fetch(`/api/bookings?caregiver_id=${caregiverId}`),
+        fetch(`/api/bookings?caregiver_id=${caregiverId}`, { headers: authHeaders }),
         fetch('/api/diagnostic-types'),
         fetch('/api/diagnostic-services'),
         fetch('/api/facility-types'),

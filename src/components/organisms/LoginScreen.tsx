@@ -361,14 +361,17 @@ export default function LoginScreen() {
     setError('');
     try {
       if (confirmationResult) {
-        await confirmationResult.confirm(cleanOtp);
+        const credential = await confirmationResult.confirm(cleanOtp);
+        // Proof of phone ownership: the Firebase ID token is verified
+        // server-side before a session is issued.
+        const idToken = await credential?.user?.getIdToken?.();
 
         let loginJson: any = null;
         try {
           const loginRes = await fetch('/api/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ mobile: phoneNumber })
+            body: JSON.stringify({ mobile: phoneNumber, id_token: idToken })
           });
 
           if (loginRes.status === 404) {

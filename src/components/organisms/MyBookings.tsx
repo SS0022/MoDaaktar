@@ -67,7 +67,18 @@ export default function MyBookings() {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/bookings?beneficiary_mobile=${encodeURIComponent(num)}`);
+      // SECURITY: the bookings API requires either an admin session or the
+      // signed-in user's own token — anonymous mobile lookups are rejected.
+      const beneficiaryId = localStorage.getItem('beneficiary_id');
+      const authToken = localStorage.getItem('auth_token');
+      if (!beneficiaryId || !authToken) {
+        setError(t('Please sign in with your account to view your bookings.'));
+        setLoading(false);
+        return;
+      }
+      const res = await fetch(`/api/bookings?beneficiary_id=${encodeURIComponent(beneficiaryId)}`, {
+        headers: { 'X-Auth-Token': authToken }
+      });
       const json = await res.json();
       if (json.status === 'success') {
         setBookings(json.data || []);
@@ -106,10 +117,14 @@ export default function MyBookings() {
   const handleCancel = async (bookingId: number) => {
     setCancelling(true);
     try {
+      const authToken = localStorage.getItem('auth_token') || '';
       const res = await fetch(`/api/bookings/${bookingId}/cancel`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mobile: submittedMobile }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { 'X-Auth-Token': authToken } : {})
+        },
+        body: JSON.stringify({}),
       });
       const json = await res.json();
       if (json.status === 'success') {

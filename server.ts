@@ -4,7 +4,8 @@ import mysql from "mysql2/promise";
 import dotenv from "dotenv";
 import fs from "fs";
 import crypto from "crypto";
-import admin from "firebase-admin";
+import { getApps, initializeApp, cert } from "firebase-admin";
+import { getAuth } from "firebase-admin/auth";
 import nodemailer from "nodemailer";
 import { GoogleGenAI } from "@google/genai";
 import { fileURLToPath } from "url";
@@ -29,9 +30,9 @@ try {
     : JSON.parse(
         fs.readFileSync(path.join(APP_ROOT, "serviceAccountKey.json"), "utf-8")
       );
-  if (!admin.apps.length) {
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount)
+  if (!getApps().length) {
+    initializeApp({
+      credential: cert(serviceAccount)
     });
     console.log("Firebase Admin Initialized");
   }
@@ -51,6 +52,12 @@ try {
   console.warn("Could not initialize uploads directory:", e);
 }
 
+// Allowed raster-image extensions for uploads. SVG is intentionally excluded
+// (it can carry <script> and is served same-origin → stored XSS).
+const IMAGE_EXT_ALLOWLIST = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
+// Maximum decoded upload size (bytes).
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
 function processBase64Image(base64Str: any): any {
   if (!base64Str || typeof base64Str !== 'string' || !base64Str.startsWith('data:image/')) {
     return base64Str;
@@ -61,8 +68,20 @@ function processBase64Image(base64Str: any): any {
       return base64Str;
     }
     let ext = matches[1] === 'jpeg' ? 'jpg' : matches[1];
-    if (ext === 'svg+xml') ext = 'svg';
+    if (ext === 'svg+xml') {
+      console.warn("[uploads] Rejected SVG upload (stored-XSS risk)");
+      return null;
+    }
+    if (!IMAGE_EXT_ALLOWLIST.has(ext)) {
+      console.warn(`[uploads] Rejected upload of disallowed type .${ext}`);
+      return null;
+    }
     const fileData = matches[2];
+    // Reject oversized uploads (~4/3 expansion for base64).
+    if (fileData.length * 3 / 4 > MAX_UPLOAD_BYTES) {
+      console.warn("[uploads] Rejected oversized image upload (> 5 MB)");
+      return null;
+    }
     const filename = `${crypto.randomUUID()}.${ext}`;
     const filepath = path.join(UPLOADS_DIR, filename);
     fs.writeFileSync(filepath, fileData, 'base64');
@@ -164,23 +183,33 @@ const CAREGIVER_IMAGE_COLUMNS: Record<string, string[]> = {
 
 export async function createApp() {
   const app = express();
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(express.json({ limit: '10mb' }));
+  app.use(express.urlencoded({ limit: '10mb', extended: true }));
   // CORS: comma-separated list of allowed origins (e.g. https://modaaktar.in). Unset = allow any.
   const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && (ALLOWED_ORIGINS.length === 0 || ALLOWED_ORIGINS.includes(origin))) {
+    // SECURITY: only reflect origins on the explicit allowlist. An unset
+    // CORS_ORIGINS means same-origin only — never reflect arbitrary origins,
+    // and never send credentialed CORS headers for unknown origins.
+    if (origin && ALLOWED_ORIGINS.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Auth-Token');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') {
       res.sendStatus(204);
       return;
     }
+    next();
+  });
+  // Serve uploaded files with hardening headers so a malicious upload can
+  // never execute script on this origin (no SVG/HTML content sniffing).
+  app.use('/uploads', (req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox");
     next();
   });
   app.use('/uploads', express.static(UPLOADS_DIR));
@@ -211,8 +240,13 @@ export async function createApp() {
     return pool;
   }
 
-  // Signed token helpers (HMAC-SHA256 over base64url(JSON payload))
+  // Signed token helpers (HMAC-SHA256 over base64url(JSON payload)).
+  // SECURITY: in production an unset ADMIN_SESSION_SECRET would let anyone
+  // forge admin tokens (the fallback secret is public), so refuse to run.
   const ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || 'mdaaktar-dev-secret-change-me';
+  if (process.env.NODE_ENV === 'production' && !process.env.ADMIN_SESSION_SECRET) {
+    throw new Error("Refusing to start: ADMIN_SESSION_SECRET must be set in production (used to sign admin session tokens).");
+  }
 
   const signToken = (payload: Record<string, any>, ttlMs: number): string => {
     const body = JSON.stringify({ ...payload, exp: Date.now() + ttlMs });
@@ -329,6 +363,73 @@ export async function createApp() {
     }
   ];
 
+  // --- SECURITY HELPERS -----------------------------------------------------
+  // Simple in-memory rate limiter (per server process). Good enough to stop
+  // credential stuffing / OTP brute force; swap for a store-backed limiter if
+  // the app ever runs multiple instances.
+  const rateLimit = (opts: { windowMs: number; max: number }) => {
+    const hits = new Map<string, { count: number; reset: number }>();
+    return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const key = req.ip || req.socket?.remoteAddress || 'unknown';
+      const now = Date.now();
+      let entry = hits.get(key);
+      if (!entry || entry.reset < now) {
+        entry = { count: 0, reset: now + opts.windowMs };
+        hits.set(key, entry);
+      }
+      entry.count++;
+      if (entry.count > opts.max) {
+        return res.status(429).json({ status: 'error', message: 'Too many requests. Please try again later.' });
+      }
+      next();
+    };
+  };
+
+  // Extract a beneficiary/caregiver user token (30-day auth_token) from a
+  // request: JSON body, Authorization: Bearer, or X-Auth-Token header.
+  const getUserToken = (req: express.Request): Record<string, any> | null => {
+    let token: string | undefined = (req.body && typeof req.body === 'object') ? req.body.auth_token : undefined;
+    const authHeader = req.headers.authorization;
+    if (!token && authHeader && authHeader.startsWith('Bearer ')) token = authHeader.slice('Bearer '.length).trim();
+    if (!token && req.headers['x-auth-token']) token = String(req.headers['x-auth-token']);
+    const payload = verifyToken(token);
+    if (!payload || !payload.uid || !payload.ut) return null;
+    return payload;
+  };
+
+  // True when the request carries a valid admin session (cookie or Bearer).
+  const isAdminRequest = (req: express.Request): boolean => {
+    let token: string | undefined;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) token = authHeader.slice('Bearer '.length).trim();
+    if (!token && req.headers.cookie) {
+      for (const cookie of String(req.headers.cookie).split(';')) {
+        const eqIdx = cookie.indexOf('=');
+        if (eqIdx === -1) continue;
+        if (cookie.slice(0, eqIdx).trim() === 'admin_session') {
+          token = cookie.slice(eqIdx + 1).trim();
+          break;
+        }
+      }
+    }
+    const payload = verifyToken(token);
+    return !!payload && payload.role === 'admin';
+  };
+
+  // Allow either an admin session or the record owner (auth_token.uid === :id).
+  const requireSelfOrAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (isAdminRequest(req)) return next();
+    const user = getUserToken(req);
+    const id = Number(req.params.id);
+    if (user && Number.isFinite(id) && Number(user.uid) === id) return next();
+    return res.status(401).json({ status: 'error', message: 'Unauthorized' });
+  };
+
+  // In-memory OTP verification attempt tracker: max 5 wrong entries per OTP,
+  // reset when a new OTP is issued. Stops 6-digit brute force.
+  const otpAttempts = new Map<string, number>();
+  const OTP_MAX_ATTEMPTS = 5;
+
   // Fields that must never leave the server
   const SENSITIVE_FIELDS = ['password_hash', 'reset_otp', 'reset_otp_expires'];
   const stripSensitive = (row: any): any => {
@@ -346,7 +447,7 @@ export async function createApp() {
   });
 
   // Diagnostic endpoint to check DB connection
-  app.get("/api/db-test", async (req, res) => {
+  app.get("/api/db-test", requireAdmin, async (req, res) => {
     try {
       const mysqlPool = getPool();
       if (!mysqlPool) return res.status(400).json({ status: "error", message: "MySQL Env Vars not configured" });
@@ -359,7 +460,7 @@ export async function createApp() {
   });
 
   // Admin Login using MySQL
-  app.post("/api/admin/login", async (req, res) => {
+  app.post("/api/admin/login", rateLimit({ windowMs: 15 * 60 * 1000, max: 10 }), async (req, res) => {
     const { email, password } = req.body;
     
     try {
@@ -383,13 +484,13 @@ export async function createApp() {
 
       if (admin.password && String(admin.password).includes(':')) {
         // Hashed password: verify with scrypt
-        passwordMatches = verifyPassword(String(password), String(admin.password));
+        passwordMatches = await verifyPassword(String(password), String(admin.password));
       } else if (admin.password) {
         // Legacy plaintext row: compare, then upgrade to hashed on first login
         passwordMatches = String(admin.password) === String(password);
         if (passwordMatches) {
           try {
-            await mysqlPool.query("UPDATE md_admins SET password = ? WHERE id = ?", [hashPassword(String(password)), admin.id]);
+            await mysqlPool.query("UPDATE md_admins SET password = ? WHERE id = ?", [await hashPassword(String(password)), admin.id]);
           } catch (e) {
             console.error("Failed to upgrade legacy admin password:", e);
           }
@@ -419,6 +520,12 @@ export async function createApp() {
   });
 
   // Admin Dashboard Statistics
+  // Logout: clear the admin session cookie
+  app.post("/api/admin/logout", (req, res) => {
+    res.cookie('admin_session', '', { httpOnly: true, sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 0, path: '/' });
+    res.json({ success: true });
+  });
+
   app.get("/api/admin/dashboard-stats", requireAdmin, async (req, res) => {
     try {
       const mysqlPool = getPool();
@@ -552,7 +659,9 @@ export async function createApp() {
   const genTempPassword = (): string => {
     const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
     let out = '';
-    for (let i = 0; i < 10; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+    const rnd = new Uint32Array(10);
+    crypto.randomFillSync(rnd);
+    for (let i = 0; i < 10; i++) out += chars.charAt(rnd[i] % chars.length);
     return out + '!7';
   };
 
@@ -641,7 +750,7 @@ export async function createApp() {
 
       let currentMatches = false;
       if (admin.password && String(admin.password).includes(':')) {
-        currentMatches = verifyPassword(String(current_password), String(admin.password));
+        currentMatches = await verifyPassword(String(current_password), String(admin.password));
       } else if (admin.password) {
         currentMatches = String(admin.password) === String(current_password);
       }
@@ -650,7 +759,7 @@ export async function createApp() {
         return res.status(400).json({ status: "error", message: "The new password must be different from the current one" });
       }
 
-      await pool.query("UPDATE md_admins SET password = ? WHERE id = ?", [hashPassword(String(new_password)), admin.id]);
+      await pool.query("UPDATE md_admins SET password = ? WHERE id = ?", [await hashPassword(String(new_password)), admin.id]);
       notifyAdmins(pool, 'Password Changed', `Your password was changed. If this wasn't you, contact your administrator immediately.`, 'alert');
       res.json({ status: "success" });
     } catch (error: any) {
@@ -696,7 +805,7 @@ export async function createApp() {
       }
       const [result]: any = await pool.query(
         "INSERT INTO md_admins (email, password, name, role_id, is_active) VALUES (?, ?, ?, ?, 1)",
-        [normalizedEmail, hashPassword(String(password)), String(name).trim(), roleId]
+        [normalizedEmail, await hashPassword(String(password)), String(name).trim(), roleId]
       );
       const staffId = result.insertId;
       if (phone || designation || department || address || photo || joined_on) {
@@ -811,7 +920,7 @@ export async function createApp() {
       const [rows]: any = await pool.query("SELECT id, email, name FROM md_admins WHERE id = ? LIMIT 1", [id]);
       if (!rows.length) return res.status(404).json({ status: "error", message: "Staff member not found" });
       const staff = rows[0];
-      await pool.query("UPDATE md_admins SET password = ? WHERE id = ?", [hashPassword(String(password)), id]);
+      await pool.query("UPDATE md_admins SET password = ? WHERE id = ?", [await hashPassword(String(password)), id]);
       sendTemplatedEmail(pool, 'staff_password_reset', staff.email, { name: staff.name || staff.email, email: staff.email, password: String(password) });
       notifyAdmins(pool, 'Staff Password Reset', `Password was reset for ${staff.name || staff.email}.`);
       res.json({ status: "success", data: { emailed: Boolean(String(staff.email || '').trim()) } });
@@ -972,7 +1081,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/admin/notifications/:id/toggle", async (req, res) => {
+  app.post("/api/admin/notifications/:id/toggle", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { isActive } = req.body;
     try {
@@ -1033,19 +1142,29 @@ export async function createApp() {
   });
 
   // Password hashing helpers (scrypt)
-  const hashPassword = (password: string): string => {
+  // Async scrypt: the sync variants blocked the event loop on every login
+  // attempt, stalling the whole API under concurrent load.
+  const hashPassword = (password: string): Promise<string> => {
     const salt = crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-    return `${salt}:${derived}`;
+    return new Promise((resolve, reject) => {
+      crypto.scrypt(password, salt, 64, (err, derived) => {
+        if (err) reject(err);
+        else resolve(`${salt}:${(derived as Buffer).toString('hex')}`);
+      });
+    });
   };
 
-  const verifyPassword = (password: string, stored: string): boolean => {
-    if (!stored || !stored.includes(':')) return false;
+  const verifyPassword = (password: string, stored: string): Promise<boolean> => {
+    if (!stored || !stored.includes(':')) return Promise.resolve(false);
     const [salt, keyHex] = stored.split(':');
-    const derived = crypto.scryptSync(password, salt, 64);
-    const keyBuf = Buffer.from(keyHex, 'hex');
-    if (derived.length !== keyBuf.length) return false;
-    return crypto.timingSafeEqual(derived, keyBuf);
+    return new Promise((resolve) => {
+      crypto.scrypt(password, salt, 64, (err, derived) => {
+        if (err) return resolve(false);
+        const keyBuf = Buffer.from(keyHex, 'hex');
+        const derivedBuf = derived as Buffer;
+        resolve(derivedBuf.length === keyBuf.length && crypto.timingSafeEqual(derivedBuf, keyBuf));
+      });
+    });
   };
 
   const buildAuthResponse = async (pool: mysql.Pool, userType: 'BENEFICIARY' | 'CAREGIVER', row: any) => {
@@ -1104,16 +1223,38 @@ export async function createApp() {
 
   // User Login for Caregivers and Beneficiaries (OTP / identifier)
   app.post("/api/auth/login", async (req, res) => {
-    const { mobile, identifier } = req.body;
+    const { mobile, identifier, id_token } = req.body;
     const lookup = String(identifier || mobile || '').trim();
     const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
     const pool = getPool();
     if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
+    // SECURITY: this endpoint used to return a full session token for any
+    // mobile number with NO credential check. The caller must now present a
+    // Firebase phone-auth ID token proving ownership of the number.
+    if (!id_token || typeof id_token !== 'string') {
+      return res.status(401).json({ status: "error", message: "Phone verification is required to sign in." });
+    }
+    let verifiedDigits = '';
+    try {
+      const decoded = await getAuth().verifyIdToken(id_token);
+      verifiedDigits = String(decoded.phone_number || '').replace(/\D/g, '').slice(-10);
+    } catch (e) {
+      return res.status(401).json({ status: "error", message: "Phone verification failed. Please sign in again." });
+    }
+    if (!verifiedDigits) {
+      return res.status(401).json({ status: "error", message: "Phone verification failed. Please sign in again." });
+    }
+    // The requested account must belong to the phone number Firebase verified.
+    if (cleanDigits && cleanDigits !== verifiedDigits) {
+      return res.status(403).json({ status: "error", message: "Verified phone number does not match this account." });
+    }
+    const accountDigits = verifiedDigits;
+
     try {
       const [bRows]: any = await pool.query(
-        "SELECT * FROM md_beneficiaries WHERE (mobile = ? OR whatsapp = ? OR LOWER(email) = LOWER(?)) AND is_deleted = 0 LIMIT 1",
-        [cleanDigits || lookup, cleanDigits || lookup, lookup]
+        "SELECT * FROM md_beneficiaries WHERE (mobile = ? OR whatsapp = ?) AND is_deleted = 0 LIMIT 1",
+        [accountDigits, accountDigits]
       );
       if (bRows.length > 0) {
         return res.json(await buildAuthResponse(pool, 'BENEFICIARY', bRows[0]));
@@ -1123,9 +1264,9 @@ export async function createApp() {
         `SELECT c.* FROM md_caregivers c
          LEFT JOIN md_caregiver_individual_profiles ip ON c.id = ip.caregiver_id
          LEFT JOIN md_caregiver_business_profiles bp ON c.id = bp.caregiver_id
-         WHERE c.is_deleted = 0 AND (c.mobile = ? OR ip.whatsapp = ? OR LOWER(ip.email) = LOWER(?) OR LOWER(bp.email) = LOWER(?))
+         WHERE c.is_deleted = 0 AND (c.mobile = ? OR ip.whatsapp = ?)
          LIMIT 1`,
-        [cleanDigits || lookup, cleanDigits || lookup, lookup, lookup]
+        [accountDigits, accountDigits]
       );
       if (cRows.length > 0) {
         return res.json(await buildAuthResponse(pool, 'CAREGIVER', cRows[0]));
@@ -1133,12 +1274,13 @@ export async function createApp() {
 
       return res.status(404).json({ status: "error", message: "User not found. Please register." });
     } catch (error: any) {
-      res.status(500).json({ status: "error", message: error.message });
+      console.error("Auth Error:", error);
+      res.status(500).json({ status: "error", message: "Sign-in failed. Please try again." });
     }
   });
 
   // Alternative Login with Mobile / WhatsApp / Email + Password
-  app.post("/api/auth/login-password", async (req, res) => {
+  app.post("/api/auth/login-password", rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }), async (req, res) => {
     const { identifier, password } = req.body;
     const lookup = String(identifier || '').trim();
     const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
@@ -1159,7 +1301,7 @@ export async function createApp() {
         if (!user.password_hash) {
           return res.status(401).json({ status: "error", message: "No password is set for this account yet. Please sign in with OTP or use Forgot Password to set one." });
         }
-        if (!verifyPassword(password, user.password_hash)) {
+        if (!(await verifyPassword(password, user.password_hash))) {
           return res.status(401).json({ status: "error", message: "Incorrect password. Please try again or use Forgot Password." });
         }
         return res.json(await buildAuthResponse(pool, 'BENEFICIARY', user));
@@ -1178,7 +1320,7 @@ export async function createApp() {
         if (!caregiver.password_hash) {
           return res.status(401).json({ status: "error", message: "No password is set for this account yet. Please sign in with OTP or use Forgot Password to set one." });
         }
-        if (!verifyPassword(password, caregiver.password_hash)) {
+        if (!(await verifyPassword(password, caregiver.password_hash))) {
           return res.status(401).json({ status: "error", message: "Incorrect password. Please try again or use Forgot Password." });
         }
         return res.json(await buildAuthResponse(pool, 'CAREGIVER', caregiver));
@@ -1205,7 +1347,7 @@ export async function createApp() {
     if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
     try {
       const tableName = userType === 'BENEFICIARY' ? 'md_beneficiaries' : 'md_caregivers';
-      const hashed = hashPassword(String(password));
+      const hashed = await hashPassword(String(password));
       await pool.query(`UPDATE ${tableName} SET password_hash = ? WHERE id = ?`, [hashed, userId]);
       res.json({ status: "success", message: "Password saved." });
     } catch (error: any) {
@@ -1214,7 +1356,7 @@ export async function createApp() {
   });
 
   // Forgot Password - send 6-digit code via Email (if SMTP configured) or Test Mode
-  app.post("/api/auth/forgot-password", async (req, res) => {
+  app.post("/api/auth/forgot-password", rateLimit({ windowMs: 15 * 60 * 1000, max: 5 }), async (req, res) => {
     const { identifier } = req.body;
     const lookup = String(identifier || '').trim();
     const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
@@ -1225,8 +1367,8 @@ export async function createApp() {
 
     try {
       const [orgRows]: any = await pool.query("SELECT test_mode, org_name FROM md_org_settings LIMIT 1");
-      const isTestMode = Boolean(orgRows[0]?.test_mode);
       const orgName = orgRows[0]?.org_name || 'MoDaaktar';
+      const isTestMode = process.env.NODE_ENV !== 'production' && Boolean(orgRows[0]?.test_mode);
 
       let targetTable: 'md_beneficiaries' | 'md_caregivers' | null = null;
       let targetId: number | null = null;
@@ -1261,12 +1403,24 @@ export async function createApp() {
       }
 
       if (!targetTable || !targetId) {
-        return res.status(404).json({ status: "error", message: "No account found for that mobile, WhatsApp, or email." });
+        // Uniform response: never reveal whether an account exists.
+        return res.json({
+          status: "success",
+          channel: 'email',
+          maskedTarget: null,
+          testMode: isTestMode,
+          message: isTestMode
+            ? "Test mode active: use verification code 111111."
+            : "If an account exists for that mobile, WhatsApp, or email, a reset code has been sent."
+        });
       }
 
-      const code = isTestMode ? '111111' : String(Math.floor(100000 + Math.random() * 900000));
+      // SECURITY: crypto-secure OTP; the fixed test-mode code is never honored
+      // in production, even if test_mode is accidentally left on.
+      const code = isTestMode ? '111111' : String(crypto.randomInt(100000, 1000000));
       const expires = Date.now() + 15 * 60 * 1000;
       await pool.query(`UPDATE ${targetTable} SET reset_otp = ?, reset_otp_expires = ? WHERE id = ?`, [code, expires, targetId]);
+      otpAttempts.delete(`${targetTable}:${targetId}`);
 
       let emailSent = false;
       if (targetEmail && !isTestMode) {
@@ -1293,16 +1447,16 @@ export async function createApp() {
         }
       }
 
+      // SECURITY: identical response shape for hit and miss — the message
+      // must not reveal whether the account exists or leak the email.
       res.json({
         status: "success",
-        channel: emailSent ? 'email' : (targetMobile ? 'mobile' : 'email'),
-        maskedTarget: emailSent ? targetEmail : (targetMobile ? `+91 ******${targetMobile.slice(-4)}` : targetEmail),
+        channel: 'email',
+        maskedTarget: null,
         testMode: isTestMode,
         message: isTestMode
           ? "Test mode active: use verification code 111111."
-          : emailSent
-            ? `Verification code sent to ${targetEmail}.`
-            : "Verification code generated. Use OTP verification on your registered mobile or contact support if email is not configured."
+          : "If an account exists for that mobile, WhatsApp, or email, a reset code has been sent."
       });
     } catch (error: any) {
       res.status(500).json({ status: "error", message: error.message });
@@ -1310,7 +1464,7 @@ export async function createApp() {
   });
 
   // Reset Password with 6-digit code
-  app.post("/api/auth/reset-password", async (req, res) => {
+  app.post("/api/auth/reset-password", rateLimit({ windowMs: 15 * 60 * 1000, max: 10 }), async (req, res) => {
     const { identifier, code, newPassword } = req.body;
     const lookup = String(identifier || '').trim();
     const cleanDigits = lookup.replace(/\D/g, '').slice(-10);
@@ -1323,7 +1477,7 @@ export async function createApp() {
 
     try {
       const [orgRows]: any = await pool.query("SELECT test_mode FROM md_org_settings LIMIT 1");
-      const isTestMode = Boolean(orgRows[0]?.test_mode);
+      const isTestMode = process.env.NODE_ENV !== 'production' && Boolean(orgRows[0]?.test_mode);
 
       let tableName: 'md_beneficiaries' | 'md_caregivers' | null = null;
       let row: any = null;
@@ -1352,16 +1506,27 @@ export async function createApp() {
       }
 
       if (!tableName || !row) {
-        return res.status(404).json({ status: "error", message: "Account not found." });
-      }
-
-      const validTestCode = isTestMode && String(code).trim() === '111111';
-      const validStoredCode = row.reset_otp && String(row.reset_otp) === String(code).trim() && Number(row.reset_otp_expires || 0) > Date.now();
-      if (!validTestCode && !validStoredCode) {
+        // Uniform message: do not reveal whether the account exists.
         return res.status(400).json({ status: "error", message: "Invalid or expired verification code." });
       }
 
-      const hashed = hashPassword(String(newPassword));
+      // Brute-force guard: a handful of wrong codes invalidates the OTP.
+      const attemptKey = `${tableName}:${row.id}`;
+      const attempts = otpAttempts.get(attemptKey) || 0;
+      const validTestCode = isTestMode && String(code).trim() === '111111';
+      const validStoredCode = row.reset_otp && String(row.reset_otp) === String(code).trim() && Number(row.reset_otp_expires || 0) > Date.now();
+      if (!validTestCode && !validStoredCode) {
+        if (attempts + 1 >= OTP_MAX_ATTEMPTS) {
+          otpAttempts.delete(attemptKey);
+          await pool.query(`UPDATE ${tableName} SET reset_otp = NULL, reset_otp_expires = NULL WHERE id = ?`, [row.id]);
+          return res.status(429).json({ status: "error", message: "Too many incorrect codes. Please request a new verification code." });
+        }
+        otpAttempts.set(attemptKey, attempts + 1);
+        return res.status(400).json({ status: "error", message: "Invalid or expired verification code." });
+      }
+      otpAttempts.delete(attemptKey);
+
+      const hashed = await hashPassword(String(newPassword));
       await pool.query(
         `UPDATE ${tableName} SET password_hash = ?, reset_otp = NULL, reset_otp_expires = NULL WHERE id = ?`,
         [hashed, row.id]
@@ -1926,15 +2091,24 @@ export async function createApp() {
         await pool.query(`INSERT INTO md_caregiver_availability (caregiver_id, weekdays, is_24_7, special_attraction) VALUES (?, 'Mon,Wed,Fri', 1, 'Neuro-rehab specialist')`, [cid2]);
       }
       
-      // Populate default admin
+      // Populate default admin. SECURITY: never seed a known password —
+      // either the operator sets ADMIN_INITIAL_PASSWORD or we generate a
+      // random one and print it once to the server log.
+      const seedAdmin = async (email: string, name: string) => {
+        const initial = process.env.ADMIN_INITIAL_PASSWORD || crypto.randomBytes(14).toString('base64url');
+        console.log(`[seed] Admin account created — email: ${email}  password: ${initial}  (change it after first login)`);
+        await pool.query("INSERT INTO md_admins (email, password, name) VALUES (?, ?, ?)", [email, await hashPassword(initial), name]);
+      };
       const [adminCheck]: any = await pool.query("SELECT COUNT(*) as count FROM md_admins");
       if (adminCheck[0].count === 0) {
-        await pool.query(`INSERT INTO md_admins (email, password, name) VALUES ('admin@modaaktar.com', 'Admin@123', 'Super Admin'), ('kumarsujit24@gmail.com', 'Admin@123', 'Sujit Kumar')`);
+        await seedAdmin('admin@modaaktar.com', 'Super Admin');
+        await seedAdmin('kumarsujit24@gmail.com', 'Sujit Kumar');
       } else {
-        // Ensure kumarsujit24@gmail.com is also an admin
+        // Ensure kumarsujit24@gmail.com exists — but only with a fresh random
+        // password, never the old hardcoded one.
         const [userCheck]: any = await pool.query("SELECT COUNT(*) as count FROM md_admins WHERE email = ?", ['kumarsujit24@gmail.com']);
         if (userCheck[0].count === 0) {
-          await pool.query(`INSERT INTO md_admins (email, password, name) VALUES ('kumarsujit24@gmail.com', 'Admin@123', 'Sujit Kumar')`);
+          await seedAdmin('kumarsujit24@gmail.com', 'Sujit Kumar');
         }
       }
 
@@ -2183,6 +2357,10 @@ export async function createApp() {
         const pool = getPool();
         const trashed = req.query.trashed === "true";
         const includeInactive = req.query.includeInactive === "true";
+        // Trashed/inactive views expose soft-deleted admin data — admin only.
+        if ((trashed || includeInactive) && !isAdminRequest(req)) {
+          return res.status(401).json({ status: "error", message: "Unauthorized" });
+        }
         if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
         // Order by sort_order first, then name
         const [rows]: any = await pool.query(
@@ -2195,7 +2373,7 @@ export async function createApp() {
       }
     });
 
-    app.post(`/api/${entityName}`, async (req, res) => {
+    app.post(`/api/${entityName}`, requireAdmin, async (req, res) => {
       const { name, description, icon, bg_image, icon_image, keywords } = req.body;
       console.log(`POST /api/${entityName} - Name: ${name}`);
       try {
@@ -2246,7 +2424,7 @@ export async function createApp() {
       }
     });
 
-    app.put(`/api/${entityName}/:id`, async (req, res) => {
+    app.put(`/api/${entityName}/:id`, requireAdmin, async (req, res) => {
       const { id } = req.params;
       const { name, is_active, sort_order, description, icon, bg_image, icon_image, keywords } = req.body;
       try {
@@ -2284,7 +2462,7 @@ export async function createApp() {
       }
     });
 
-    app.delete(`/api/${entityName}/:id`, async (req, res) => {
+    app.delete(`/api/${entityName}/:id`, requireAdmin, async (req, res) => {
       const { id } = req.params;
       const force = req.query.force === "true";
       try {
@@ -2306,7 +2484,7 @@ export async function createApp() {
       }
     });
 
-    app.put(`/api/${entityName}/:id/restore`, async (req, res) => {
+    app.put(`/api/${entityName}/:id/restore`, requireAdmin, async (req, res) => {
       const { id } = req.params;
       try {
         const pool = getPool();
@@ -2319,7 +2497,7 @@ export async function createApp() {
     });
 
     // Bulk Import endpoint (name-based master data import)
-    app.post(`/api/${entityName}/bulk`, async (req, res) => {
+    app.post(`/api/${entityName}/bulk`, requireAdmin, async (req, res) => {
       const { items } = req.body;
       if (!Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ status: "error", message: "Invalid payload: items (array) is required" });
@@ -2371,7 +2549,7 @@ export async function createApp() {
     });
 
     // Bulk Reorder endpoint
-    app.post(`/api/${entityName}/reorder`, async (req, res) => {
+    app.post(`/api/${entityName}/reorder`, requireAdmin, async (req, res) => {
       const { orders } = req.body; // Array of {id, sort_order}
       try {
         const pool = getPool();
@@ -2413,6 +2591,10 @@ export async function createApp() {
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
       const includeInactive = req.query.includeInactive === "true";
       const trashed = req.query.trashed === "true";
+      // Trashed/inactive views expose soft-deleted admin data — admin only.
+      if ((trashed || includeInactive) && !isAdminRequest(req)) {
+        return res.status(401).json({ status: "error", message: "Unauthorized" });
+      }
       const [rows]: any = await pool.query(`
         SELECT s.*, t.name as type_name 
         FROM md_specialities s
@@ -2427,7 +2609,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/specialities", async (req, res) => {
+  app.post("/api/specialities", requireAdmin, async (req, res) => {
     const { name, type_id, keywords } = req.body;
     try {
       const pool = getPool();
@@ -2444,7 +2626,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/specialities/bulk", async (req, res) => {
+  app.post("/api/specialities/bulk", requireAdmin, async (req, res) => {
     const { items, type_id } = req.body;
     if (!Array.isArray(items) || !type_id) {
       return res.status(400).json({ status: "error", message: "Invalid payload: items (array) and type_id are required" });
@@ -2483,7 +2665,7 @@ export async function createApp() {
     }
   });
 
-  app.put("/api/specialities/:id", async (req, res) => {
+  app.put("/api/specialities/:id", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { name, type_id, is_active, sort_order, keywords } = req.body;
     try {
@@ -2511,7 +2693,7 @@ export async function createApp() {
     }
   });
 
-  app.delete("/api/specialities/:id", async (req, res) => {
+  app.delete("/api/specialities/:id", requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -2523,7 +2705,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/specialities/reorder", async (req, res) => {
+  app.post("/api/specialities/reorder", requireAdmin, async (req, res) => {
     const { orders } = req.body;
     try {
       const pool = getPool();
@@ -2546,6 +2728,10 @@ export async function createApp() {
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
       const includeInactive = req.query.includeInactive === "true";
       const trashed = req.query.trashed === "true";
+      // Trashed/inactive views expose soft-deleted admin data — admin only.
+      if ((trashed || includeInactive) && !isAdminRequest(req)) {
+        return res.status(401).json({ status: "error", message: "Unauthorized" });
+      }
       const [rows]: any = await pool.query(`
         SELECT s.*, t.name as type_name 
         FROM md_diagnostic_services s
@@ -2560,7 +2746,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/diagnostic-services", async (req, res) => {
+  app.post("/api/diagnostic-services", requireAdmin, async (req, res) => {
     const { name, type_id, keywords } = req.body;
     console.log(`POST /api/diagnostic-services - Name: ${name}, TypeID: ${type_id}`);
     try {
@@ -2580,7 +2766,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/diagnostic-services/bulk", async (req, res) => {
+  app.post("/api/diagnostic-services/bulk", requireAdmin, async (req, res) => {
     const { items, type_id } = req.body;
     if (!Array.isArray(items) || !type_id) {
       return res.status(400).json({ status: "error", message: "Invalid payload: items (array) and type_id are required" });
@@ -2618,7 +2804,7 @@ export async function createApp() {
     }
   });
 
-  app.put("/api/diagnostic-services/:id", async (req, res) => {
+  app.put("/api/diagnostic-services/:id", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { name, type_id, is_active, sort_order, keywords } = req.body;
     try {
@@ -2646,7 +2832,7 @@ export async function createApp() {
     }
   });
 
-  app.delete("/api/diagnostic-services/:id", async (req, res) => {
+  app.delete("/api/diagnostic-services/:id", requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -2659,7 +2845,7 @@ export async function createApp() {
   });
 
   // Reorder for services
-  app.post("/api/diagnostic-services/reorder", async (req, res) => {
+  app.post("/api/diagnostic-services/reorder", requireAdmin, async (req, res) => {
     const { orders } = req.body;
     try {
       const pool = getPool();
@@ -2677,7 +2863,7 @@ export async function createApp() {
   });
 
   // Beneficiaries CRUD
-  app.get("/api/beneficiaries", async (req, res) => {
+  app.get("/api/beneficiaries", requireAdmin, async (req, res) => {
     const showTrashed = req.query.trashed === 'true';
     try {
       const pool = getPool();
@@ -2696,7 +2882,7 @@ export async function createApp() {
     }
   });
 
-  app.get("/api/beneficiaries/mobile/:mobile", async (req, res) => {
+  app.get("/api/beneficiaries/mobile/:mobile", requireAdmin, async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -2712,7 +2898,7 @@ export async function createApp() {
   });
 
   // --- BENEFICIARY VERIFICATION ---
-  app.put("/api/beneficiaries/:id/verify", async (req, res) => {
+  app.put("/api/beneficiaries/:id/verify", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { is_verified } = req.body;
     try {
@@ -2744,7 +2930,7 @@ export async function createApp() {
     }
   });
 
-  app.get("/api/beneficiaries/:id", async (req, res) => {
+  app.get("/api/beneficiaries/:id", requireSelfOrAdmin, async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -2856,7 +3042,6 @@ export async function createApp() {
         port: Number(smtp.port) || 587,
         secure: Number(smtp.port) === 465 || smtp.encryption === 'SSL',
         auth: { user: smtp.username, pass: smtp.password },
-        tls: { rejectUnauthorized: false },
       });
 
       await transporter.sendMail({
@@ -2872,7 +3057,7 @@ export async function createApp() {
     }
   }
 
-  app.post("/api/beneficiaries", async (req, res) => {
+  app.post("/api/beneficiaries", rateLimit({ windowMs: 60 * 60 * 1000, max: 20 }), async (req, res) => {
     let { 
       salutation_id, first_name, last_name, gender, mobile, whatsapp, email, 
       dob, blood_group_id, pincode, address, city, district, state, 
@@ -2925,7 +3110,7 @@ export async function createApp() {
     }
   });
 
-  app.put("/api/beneficiaries/:id", async (req, res) => {
+  app.put("/api/beneficiaries/:id", requireSelfOrAdmin, async (req, res) => {
     const { id } = req.params;
     const body = req.body;
     if (body.profile_photo) body.profile_photo = processBase64Image(body.profile_photo);
@@ -2941,6 +3126,14 @@ export async function createApp() {
         'dob', 'blood_group_id', 'pincode', 'address', 'city', 'district', 'state',
         'profile_photo', 'is_active', 'is_mobile_verified'
       ];
+      // SECURITY: verification/activation flags and the login mobile number
+      // are admin-managed — a self-editing user cannot change them.
+      if (!isAdminRequest(req)) {
+        for (const privileged of ['is_active', 'is_mobile_verified', 'mobile'] as const) {
+          const idx = allowedFields.indexOf(privileged);
+          if (idx !== -1) allowedFields.splice(idx, 1);
+        }
+      }
 
       const numericFields = ['salutation_id', 'blood_group_id', 'is_active', 'is_mobile_verified'];
 
@@ -2988,7 +3181,7 @@ export async function createApp() {
     }
   });
 
-  app.delete("/api/beneficiaries/:id", async (req, res) => {
+  app.delete("/api/beneficiaries/:id", requireSelfOrAdmin, async (req, res) => {
     const { id } = req.params;
     console.log(`[API] SOFT DELETE request received for beneficiary id: ${id}`);
     try {
@@ -3016,7 +3209,7 @@ export async function createApp() {
     }
   });
 
-  app.post("/api/beneficiaries/:id/restore", async (req, res) => {
+  app.post("/api/beneficiaries/:id/restore", requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -3032,7 +3225,7 @@ export async function createApp() {
     }
   });
 
-  app.delete("/api/beneficiaries/:id/permanent", async (req, res) => {
+  app.delete("/api/beneficiaries/:id/permanent", requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -3201,6 +3394,11 @@ export async function createApp() {
     const hasDist = Number.isFinite(dLat) && Number.isFinite(dLng);
     const showTrashed = trashed === 'true';
     const allowInactive = includeInactive === 'true';
+    // SECURITY: trashed/inactive views expose soft-deleted/deactivated
+    // providers with contact details — admin only.
+    if ((showTrashed || allowInactive) && !isAdminRequest(req)) {
+      return res.status(401).json({ status: "error", message: "Unauthorized" });
+    }
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -3931,6 +4129,17 @@ export async function createApp() {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
 
+      // SECURITY: admins see all bookings; a user token scopes the query to
+      // that user's own bookings only (query filters cannot widen it).
+      let forcedFilter: { column: 'b.beneficiary_id' | 'b.caregiver_id'; value: any } | null = null;
+      if (!isAdminRequest(req)) {
+        const user = getUserToken(req);
+        if (!user) return res.status(401).json({ status: "error", message: "Unauthorized" });
+        forcedFilter = user.ut === 'BENEFICIARY'
+          ? { column: 'b.beneficiary_id', value: user.uid }
+          : { column: 'b.caregiver_id', value: user.uid };
+      }
+
       // Strip country code / spaces so 919867... and 9867... both match.
       const mobileDigits = String(beneficiary_mobile || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
 
@@ -3942,7 +4151,10 @@ export async function createApp() {
                    LEFT JOIN md_caregiver_individual_profiles ip ON ip.caregiver_id = c.id
                    LEFT JOIN md_caregiver_business_profiles bp ON bp.caregiver_id = c.id`;
       const params: any[] = [];
-      if (caregiver_id) {
+      if (forcedFilter) {
+        query += ` WHERE ${forcedFilter.column} = ?`;
+        params.push(forcedFilter.value);
+      } else if (caregiver_id) {
         query += " WHERE b.caregiver_id = ?";
         params.push(caregiver_id);
       } else if (mobileDigits) {
@@ -3963,11 +4175,6 @@ export async function createApp() {
   // Cancel a booking — only allowed by the mobile number that made it.
   app.patch("/api/bookings/:id/cancel", async (req, res) => {
     const { id } = req.params;
-    const { mobile } = req.body || {};
-    const mobileDigits = String(mobile || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-    if (!mobileDigits) {
-      return res.status(400).json({ status: "error", message: "Mobile number is required to cancel a booking." });
-    }
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -3976,9 +4183,15 @@ export async function createApp() {
       const booking = rows[0];
       if (!booking) return res.status(404).json({ status: "error", message: "Booking not found." });
 
-      const bookingMobile = String(booking.beneficiary_mobile || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-      if (bookingMobile !== mobileDigits) {
-        return res.status(403).json({ status: "error", message: "This booking was made with a different mobile number." });
+      // SECURITY: only an admin or the booking owner (valid user token) may
+      // cancel — a bare mobile number is not authentication.
+      if (!isAdminRequest(req)) {
+        const user = getUserToken(req);
+        const ownsAsBeneficiary = user && user.ut === 'BENEFICIARY' && Number(user.uid) === Number(booking.beneficiary_id);
+        const ownsAsCaregiver = user && user.ut === 'CAREGIVER' && Number(user.uid) === Number(booking.caregiver_id);
+        if (!ownsAsBeneficiary && !ownsAsCaregiver) {
+          return res.status(401).json({ status: "error", message: "Sign in with the account that made this booking to cancel it." });
+        }
       }
       if (booking.status === 'cancelled') {
         return res.json({ status: "success", message: "Booking was already cancelled." });
@@ -4528,7 +4741,7 @@ export async function createApp() {
   });
 
   // Create Caregiver
-  app.post("/api/caregivers", async (req, res) => {
+  app.post("/api/caregivers", rateLimit({ windowMs: 60 * 60 * 1000, max: 20 }), async (req, res) => {
     const { 
       mobile, caregiver_type_id, caregiver_type_name, is_active, profile, specialities, 
       diagnostic_services, qualifications, availability, 
@@ -4745,7 +4958,7 @@ export async function createApp() {
   });
 
   // Update Caregiver
-  app.put("/api/caregivers/:id", async (req, res) => {
+  app.put("/api/caregivers/:id", requireSelfOrAdmin, async (req, res) => {
     const { id } = req.params;
     const { 
       mobile, caregiver_type_id, caregiver_type_name, is_active, profile, specialities, 
@@ -4785,9 +4998,12 @@ export async function createApp() {
 
         const coreUpdates: string[] = [];
         const coreParams: any[] = [];
-        if (mobile !== undefined) { coreUpdates.push("mobile = ?"); coreParams.push(mobile); }
-        if (caregiver_type_id !== undefined) { coreUpdates.push("caregiver_type_id = ?"); coreParams.push(caregiver_type_id); }
-        if (is_active !== undefined) { coreUpdates.push("is_active = ?"); coreParams.push(is_active); }
+        // SECURITY: mobile (login identity), type and activation are
+        // admin-managed — a self-editing caregiver cannot change them.
+        const adminEditing = isAdminRequest(req);
+        if (adminEditing && mobile !== undefined) { coreUpdates.push("mobile = ?"); coreParams.push(mobile); }
+        if (adminEditing && caregiver_type_id !== undefined) { coreUpdates.push("caregiver_type_id = ?"); coreParams.push(caregiver_type_id); }
+        if (adminEditing && is_active !== undefined) { coreUpdates.push("is_active = ?"); coreParams.push(is_active); }
         if (coreUpdates.length > 0) {
           coreParams.push(id);
           await connection.query(`UPDATE md_caregivers SET ${coreUpdates.join(", ")} WHERE id = ?`, coreParams);
@@ -5015,7 +5231,7 @@ export async function createApp() {
   });
 
   // Soft Delete Caregiver
-  app.delete("/api/caregivers/:id", async (req, res) => {
+  app.delete("/api/caregivers/:id", requireSelfOrAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -5028,7 +5244,7 @@ export async function createApp() {
   });
 
   // Restore Caregiver
-  app.post("/api/caregivers/:id/restore", async (req, res) => {
+  app.post("/api/caregivers/:id/restore", requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -5041,7 +5257,7 @@ export async function createApp() {
   });
 
   // Permanent Delete Caregiver
-  app.delete("/api/caregivers/:id/permanent", async (req, res) => {
+  app.delete("/api/caregivers/:id/permanent", requireAdmin, async (req, res) => {
     const { id } = req.params;
     try {
       const pool = getPool();
@@ -5092,7 +5308,7 @@ export async function createApp() {
   });
 
   // Verify Toggle
-  app.put("/api/caregivers/:id/verify", async (req, res) => {
+  app.put("/api/caregivers/:id/verify", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { is_verified } = req.body;
     try {
@@ -5125,7 +5341,7 @@ export async function createApp() {
   });
 
   // Active Toggle
-  app.put("/api/caregivers/:id/active", async (req, res) => {
+  app.put("/api/caregivers/:id/active", requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { is_active } = req.body;
     try {
@@ -5203,7 +5419,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/org-settings", requireAdmin, async (req, res) => {
+  app.post("/api/org-settings", ...requirePerm('settings.manage'), async (req, res) => {
     const body = req.body;
     if (body.admin_logo) body.admin_logo = processBase64Image(body.admin_logo);
     if (body.login_logo) body.login_logo = processBase64Image(body.login_logo);
@@ -5291,7 +5507,7 @@ export async function createApp() {
   });
 
   // Smart AI assist (server-side Gemini keys — keys never reach the client)
-  app.post("/api/ai/assist", async (req, res) => {
+  app.post("/api/ai/assist", requireAdmin, async (req, res) => {
     const { prompt } = req.body || {};
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
       return res.status(400).json({ status: "error", message: "Prompt is required." });
@@ -5341,16 +5557,19 @@ export async function createApp() {
   });
 
   // SMTP Settings
-  app.get("/api/smtp-settings", requireAdmin, async (req, res) => {
+  app.get("/api/smtp-settings", ...requirePerm('settings.manage'), async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
       const [rows]: any = await pool.query(`SELECT * FROM md_smtp_settings LIMIT 1`);
-      res.json({ status: "success", data: rows[0] || {} });
+      const row: any = rows[0] || {};
+      // Never return the SMTP password to the client.
+      const { password: _smtpPassword, ...smtpSafe } = row;
+      res.json({ status: "success", data: smtpSafe });
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/smtp-settings", requireAdmin, async (req, res) => {
+  app.post("/api/smtp-settings", ...requirePerm('settings.manage'), async (req, res) => {
     const body = req.body;
     try {
       const pool = getPool();
@@ -5373,7 +5592,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/smtp-settings/test", requireAdmin, async (req, res) => {
+  app.post("/api/smtp-settings/test", ...requirePerm('settings.manage'), async (req, res) => {
     const { host, port, username, password, encryption, from_name, from_email, testEmail } = req.body;
     if (!host || !port) {
       return res.status(400).json({ status: "error", message: "SMTP Host and Port are required." });
@@ -5389,7 +5608,6 @@ export async function createApp() {
         connectionTimeout: 10000,
         greetingTimeout: 10000,
         auth: username ? { user: username, pass: password || '' } : undefined,
-        tls: { rejectUnauthorized: false }
       });
 
       await transporter.verify();
@@ -5475,7 +5693,7 @@ export async function createApp() {
     return statements.join('\n');
   };
 
-  app.get("/api/backups", requireAdmin, async (req, res) => {
+  app.get("/api/backups", ...requirePerm('settings.manage'), async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -5487,7 +5705,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/backups/trigger", requireAdmin, async (req, res) => {
+  app.post("/api/backups/trigger", ...requirePerm('settings.manage'), async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -5515,7 +5733,7 @@ export async function createApp() {
     }
   });
 
-  app.get("/api/backups/download/:id", requireAdmin, async (req, res) => {
+  app.get("/api/backups/download/:id", ...requirePerm('settings.manage'), async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -5531,7 +5749,7 @@ export async function createApp() {
     } catch (error: any) { res.status(500).json({ status: "error", message: error.message }); }
   });
 
-  app.post("/api/backups/restore/:id", requireAdmin, async (req, res) => {
+  app.post("/api/backups/restore/:id", ...requirePerm('settings.manage'), async (req, res) => {
     try {
       const pool = getPool();
       if (!pool) return res.status(500).json({ status: "error", message: "Database not configured" });
@@ -5612,9 +5830,6 @@ export async function createApp() {
         auth: {
           user: smtp.username,
           pass: smtp.password
-        },
-        tls: {
-          rejectUnauthorized: false
         }
       });
 
@@ -5632,7 +5847,7 @@ export async function createApp() {
     }
   });
 
-  app.delete("/api/backups/:id", requireAdmin, async (req, res) => {
+  app.delete("/api/backups/:id", ...requirePerm('settings.manage'), async (req, res) => {
     try {
       const { id } = req.params;
       const pool = getPool();

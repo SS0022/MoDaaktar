@@ -286,15 +286,26 @@ export default function AdminPanel() {
   }, [myPermissions, menuStructure]);
 
   useEffect(() => {
-    const token = localStorage.getItem('admin_token');
     const email = localStorage.getItem('admin_email');
 
-    if (token && email) {
-      setIsSuperAdmin(true);
+    if (email) {
+      // Permissions come from the server via the httpOnly session cookie —
+      // never trust a client-stored token for super-admin status.
       fetch('/api/admin/me')
         .then((r) => r.json())
-        .then((j) => { if (j?.status === 'success' && j.data?.permissions) setMyPermissions(j.data.permissions); })
-        .catch(() => {});
+        .then((j) => {
+          if (j?.status === 'success' && j.data?.permissions) {
+            setMyPermissions(j.data.permissions);
+            if (j.data.permissions === '*' || (Array.isArray(j.data.permissions) && j.data.permissions.includes('*'))) {
+              setIsSuperAdmin(true);
+            } else {
+              setIsSuperAdmin(false);
+            }
+          } else {
+            setIsSuperAdmin(false);
+          }
+        })
+        .catch(() => { setIsSuperAdmin(false); });
     } else {
       setIsSuperAdmin(false);
       navigate('/admin');
@@ -508,8 +519,9 @@ export default function AdminPanel() {
   };
 
   const handleLogout = async () => {
-    localStorage.removeItem('admin_token');
     localStorage.removeItem('admin_email');
+    // Clear the httpOnly session cookie server-side too.
+    fetch('/api/admin/logout', { method: 'POST' }).catch(() => {});
     navigate('/admin');
   };
 

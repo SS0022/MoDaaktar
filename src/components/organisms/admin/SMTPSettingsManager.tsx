@@ -38,10 +38,14 @@ function SMTPSettingsManager({ showConfirm, showAlert }: { showConfirm: any, sho
     e.preventDefault();
     setSaving(true);
     try {
+      // The server never returns the stored password; only send a new one
+      // when the admin actually typed one, so saving never wipes it.
+      const { password, ...rest } = data;
+      const payload = String(password || '').trim() ? data : rest;
       const res = await fetch('/api/smtp-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data)
+        body: JSON.stringify(payload)
       });
       if ((await res.json()).status === 'success') {
         showAlert('Success', 'SMTP settings saved.', 'success');

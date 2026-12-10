@@ -27,8 +27,8 @@ export default function AdminLogin() {
       const data = await response.json();
 
       if (data.success) {
-        // Store session in localStorage for simple persistence
-        localStorage.setItem('admin_token', data.token);
+        // Session rides the httpOnly `admin_session` cookie — the raw token is
+        // deliberately NOT stored in localStorage (XSS would read it).
         localStorage.setItem('admin_email', data.user.email);
         navigate('/admin/verify');
       } else {

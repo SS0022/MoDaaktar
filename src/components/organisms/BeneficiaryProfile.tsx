@@ -75,11 +75,14 @@ export default function BeneficiaryProfile() {
 
     const fetchData = async () => {
       try {
+        // Owner token lets the API scope profile + bookings to this user.
+        const authToken = localStorage.getItem('auth_token') || '';
+        const authHeaders = authToken ? { 'X-Auth-Token': authToken } : undefined;
         const [pRes, sRes, bRes, bkRes] = await Promise.all([
-          fetch(`/api/beneficiaries/${beneficiaryId}`),
+          fetch(`/api/beneficiaries/${beneficiaryId}`, { headers: authHeaders }),
           fetch('/api/salutations'),
           fetch('/api/blood-groups'),
-          fetch(`/api/bookings?beneficiary_id=${beneficiaryId}`)
+          fetch(`/api/bookings?beneficiary_id=${beneficiaryId}`, { headers: authHeaders })
         ]);
 
         const [pJson, sJson, bJson, bkJson] = await Promise.all([

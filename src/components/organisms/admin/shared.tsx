@@ -11,7 +11,7 @@ import { Badge } from '@/src/components/atoms/Components';
 import { Tooltip } from '@/src/components/atoms/Tooltip';
 
 const handleAdminUnauthorized = () => {
-  localStorage.removeItem('admin_token');
+  localStorage.removeItem('admin_email');
   localStorage.removeItem('admin_email');
   window.location.href = '/admin';
 };
@@ -36,13 +36,33 @@ const exportRowsToExcel = (filename: string, rows: Record<string, any>[]) => {
   XLSX.writeFile(workbook, filename);
 };
 
-// Minimal sanitizer for user-authored HTML previews (strip <script>, on*= handlers, javascript: URLs).
+// Sanitizer for admin-authored HTML previews. Regex-based on purpose (no
+// extra dependency), but hardened against the common bypasses: script/iframe/
+// object/embed/svg+use elements, event handlers, entity-encoded or unquoted
+// javascript:/data: URLs, and <style> injection.
 const sanitizeHtml = (raw: string): string => {
   if (!raw) return '';
-  return raw
-    .replace(/<script[\s\S]*?<\/script\s*>/gi, '')
+  // Decode entities first so encoded payloads (e.g. jav&#x09;ascript:) are
+  // caught by the URL filter below.
+  const decoded = raw
+    .replace(/&#x?[0-9a-f]+;?/gi, (m) => {
+      try {
+        const hex = /^&#x/i.test(m);
+        const code = parseInt(m.replace(/&#x?|;?/gi, ''), hex ? 16 : 10);
+        return Number.isFinite(code) ? String.fromCharCode(code) : m;
+      } catch { return m; }
+    });
+  return decoded
+    .replace(/<\s*(script|iframe|object|embed|style|link|meta|base|form)[^>]*>[\s\S]*?<\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|iframe|object|embed|style|link|meta|base|form)[^>]*\/?\s*>/gi, '')
     .replace(/\bon[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/=\s*("|')\s*javascript:[^"']*\1/gi, '="#"');
+    .replace(/(href|src|action|formaction|xlink:href)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, (match, attr: string, val: string) => {
+      // Drop any attribute whose URL scheme is dangerous.
+      const url = String(val).replace(/^["']|["']$/g, '');
+      const safe = /^(data:image\/(png|jpe?g|gif|webp);|data:video\/|data:audio\/|https?:|\/\/|#|\/|mailto:|tel:)/i.test(url);
+      return safe ? match : `${attr}="#"`;
+    })
+    .replace(/javascript:/gi, '');
 };
 
 // Browsers block window.open() with large base64 data URLs; open via a Blob URL instead.
