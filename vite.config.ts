@@ -13,16 +13,28 @@ export default defineConfig(({mode}) => {
       VitePWA({
         registerType: 'autoUpdate',
         manifest: {
+          id: '/',
           name: 'MoDaaktar Healthcare',
           short_name: 'MoDaaktar',
           description: 'Hyperlocal healthcare discovery platform for Odisha',
           theme_color: '#004AAD',
           background_color: '#ffffff',
           display: 'standalone',
+          start_url: '/',
+          scope: '/',
+          lang: 'en',
+          orientation: 'portrait',
+          icons: [
+            { src: 'pwa-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: 'pwa-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: 'pwa-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest}'],
           maximumFileSizeToCacheInBytes: 5000000,
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/.*\/api\/.*/i,
