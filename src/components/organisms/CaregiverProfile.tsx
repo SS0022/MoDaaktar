@@ -10,6 +10,7 @@ import { Button, Badge } from '@/src/components/atoms/Components';
 import { cn } from '@/src/lib/utils';
 import { ToastBanner, ToastState } from '@/src/components/atoms/Toast';
 import { CaregiverForm } from '@/src/components/organisms/admin/CaregiverForm';
+import BiometricSettingRow from '@/src/components/atoms/BiometricSettingRow';
 
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -848,6 +849,9 @@ export default function CaregiverProfile() {
             </section>
           )}
           </div>
+
+          {/* App Lock (biometric) — native app only */}
+          <BiometricSettingRow />
 
           {/* Sign Out */}
           <button

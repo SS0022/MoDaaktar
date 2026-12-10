@@ -12,6 +12,7 @@ import { Button } from '@/src/components/atoms/Components';
 import { cn, formatDate } from '@/src/lib/utils';
 import { ToastBanner, ToastState } from '@/src/components/atoms/Toast';
 import { BeneficiaryForm } from '@/src/components/organisms/admin/BeneficiaryForm';
+import BiometricSettingRow from '@/src/components/atoms/BiometricSettingRow';
 
 export default function BeneficiaryProfile() {
   const navigate = useNavigate();
@@ -365,6 +366,9 @@ export default function BeneficiaryProfile() {
               </section>
             )}
           </div>
+
+          {/* App Lock (biometric) — native app only */}
+          <BiometricSettingRow />
 
           {/* Sign Out Button */}
           <button

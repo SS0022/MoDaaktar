@@ -15,8 +15,9 @@
 import { useState, useEffect, useRef, ChangeEvent, FormEvent, ReactNode } from 'react';
 import { useOrg } from '@/src/contexts/OrgContext';
 import { ImageCropperModal } from '@/src/components/molecules/ImageCropperModal';
-import { CalendarCheck, Check, CheckCircle, Droplets, Mail, MapPin, Pencil, UserCircle, UserPlus, X } from 'lucide-react';
+import { CalendarCheck, Camera, Check, CheckCircle, Droplets, Mail, MapPin, Pencil, UserCircle, UserPlus, X } from 'lucide-react';
 import { cn } from '@/src/lib/utils';
+import { capturePhotoAsFile } from '@/src/lib/camera';
 import { Badge, Button, VerifySwitch } from '@/src/components/atoms/Components';
 import { Tooltip } from '@/src/components/atoms/Tooltip';
 import { DatePicker } from '@/src/components/atoms/DateTimePicker';
@@ -240,18 +241,25 @@ export function BeneficiaryForm({
     }
   };
 
+  const processImageFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setCropperConfig({
+        show: true,
+        image: reader.result as string
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setCropperConfig({
-          show: true,
-          image: reader.result as string
-        });
-      };
-      reader.readAsDataURL(file);
-    }
+    if (file) processImageFile(file);
+  };
+
+  const handleCameraCapture = async () => {
+    const file = await capturePhotoAsFile();
+    if (file) processImageFile(file);
   };
 
   const handleCropComplete = (croppedBase64: string) => {
@@ -453,6 +461,16 @@ export function BeneficiaryForm({
                     <Pencil className="w-3 h-3" />
                     <input type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
                   </label>
+                </Tooltip>
+                <Tooltip content="Take photo">
+                  <button
+                    type="button"
+                    aria-label="Take photo"
+                    onClick={() => void handleCameraCapture()}
+                    className="absolute -bottom-1 -left-1 w-7 h-7 bg-slate-800 text-white rounded-xl flex items-center justify-center shadow-sm hover:scale-105 transition-transform"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                  </button>
                 </Tooltip>
               </div>
               {formData.profile_photo ? (

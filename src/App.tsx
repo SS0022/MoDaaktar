@@ -22,6 +22,7 @@ import BeneficiaryProfile from '@/src/components/organisms/BeneficiaryProfile';
 import CaregiverProfile from '@/src/components/organisms/CaregiverProfile';
 import { OrgProvider, useOrg } from '@/src/contexts/OrgContext';
 import { LangProvider } from '@/src/i18n';
+import BiometricGate from '@/src/components/atoms/BiometricGate';
 import { useLiveLocationPrompt } from '@/src/hooks/useLiveLocationPrompt';
 import PreloaderScreen from '@/src/components/atoms/Preloader';
 import { NotFoundPage, ServerErrorPage } from '@/src/components/organisms/ErrorPages';
@@ -73,6 +74,7 @@ export default function App() {
 
   return (
     <Router>
+      <BiometricGate>
       <OrgProvider>
         <LangProvider>
           <OrgSettingsGate>
@@ -101,6 +103,7 @@ export default function App() {
           </OrgSettingsGate>
         </LangProvider>
       </OrgProvider>
+      </BiometricGate>
     </Router>
   );
 }

@@ -2,7 +2,7 @@
  * CaregiverForm — full add/edit caregiver wizard (identity, professional, availability, locations).
  */
 import { useState, useEffect, useMemo, useRef, FormEvent, ChangeEvent, FC, Fragment } from 'react';
-import { Activity, Building2, Check, ChevronDown, ChevronRight, ChevronUp, Database, Droplets, ExternalLink, GraduationCap, LayoutGrid, Link2, Loader2, Mail, MapPin, Pencil, Plus, Search, ShieldCheck, Skull, Stethoscope, Trash2, Truck, Upload, UserCheck, UserCircle, UserPlus, Users, X, Zap, Image as ImageIcon } from 'lucide-react';
+import { Activity, Building2, Camera, Check, ChevronDown, ChevronRight, ChevronUp, Database, Droplets, ExternalLink, GraduationCap, LayoutGrid, Link2, Loader2, Mail, MapPin, Pencil, Plus, Search, ShieldCheck, Skull, Stethoscope, Trash2, Truck, Upload, UserCheck, UserCircle, UserPlus, Users, X, Zap, Image as ImageIcon } from 'lucide-react';
 import * as Icons from 'lucide-react';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
@@ -16,6 +16,7 @@ import { ImageCropperModal } from '@/src/components/molecules/ImageCropperModal'
 import { SmartAIAssistant } from '@/src/components/molecules/SmartAIAssistant';
 import { useOrg } from '@/src/contexts/OrgContext';
 import { mapCaregiverData, CAREGIVER_FALLBACK_IMAGE } from '@/src/lib/utils';
+import { capturePhotoAsFile } from '@/src/lib/camera';
 
 const AVAIL_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const AVAIL_DAY_NAMES: Record<string, string> = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
@@ -345,17 +346,24 @@ function CaregiverForm({ onClose, editingId, showConfirm, showAlert, triggerEmai
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bannerInputRef = useRef<HTMLInputElement>(null);
 
+  const processImageFile = (file: File, target: 'profile' | 'banner' = 'profile') => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      setSelectedImage(reader.result as string);
+      setCropTarget(target);
+      setCropperOpen(true);
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleImageSelect = (e: ChangeEvent<HTMLInputElement>, target: 'profile' | 'banner' = 'profile') => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setSelectedImage(reader.result as string);
-        setCropTarget(target);
-        setCropperOpen(true);
-      };
-      reader.readAsDataURL(file);
-    }
+    if (file) processImageFile(file, target);
+  };
+
+  const handleCameraCapture = async (target: 'profile' | 'banner' = 'profile') => {
+    const file = await capturePhotoAsFile();
+    if (file) processImageFile(file, target);
   };
 
   const [diagnosticTypes, setDiagnosticTypes] = useState<any[]>([]);
@@ -1086,6 +1094,15 @@ function CaregiverForm({ onClose, editingId, showConfirm, showAlert, triggerEmai
                       />
                     </label>
                   </Tooltip>
+                  <Tooltip content="Take photo">
+                    <button
+                      type="button"
+                      onClick={() => void handleCameraCapture('profile')}
+                      className="absolute -bottom-1.5 -left-1.5 w-6 h-6 bg-slate-800 text-white rounded-lg flex items-center justify-center shadow-sm hover:scale-105 transition-transform"
+                    >
+                      <Camera className="w-3 h-3" />
+                    </button>
+                  </Tooltip>
                 </div>
                 <div className="md:text-center">
                   <p className="text-2xs font-bold text-slate-700">{isDiagCenter ? 'POC Photo' : 'Photo'}</p>
@@ -1481,6 +1498,14 @@ function CaregiverForm({ onClose, editingId, showConfirm, showAlert, triggerEmai
                       onChange={(e) => handleImageSelect(e, 'banner')}
                     />
                   </label>
+                  <button
+                    type="button"
+                    aria-label="Take photo for banner"
+                    onClick={() => void handleCameraCapture('banner')}
+                    className="absolute -bottom-3 -left-3 w-12 h-12 bg-white text-slate-900 rounded-2xl flex items-center justify-center shadow-xl border border-slate-100 hover:bg-slate-800 hover:text-white transition-all scale-90 group-hover:scale-100"
+                  >
+                    <Camera className="w-5 h-5" />
+                  </button>
                 </div>
                 <div className="space-y-1 flex-1">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 italic">Business Showcase Banner</h4>
@@ -2211,6 +2236,26 @@ function CaregiverForm({ onClose, editingId, showConfirm, showAlert, triggerEmai
                             }
                           }} />
                         </label>
+                        <button
+                          type="button"
+                          aria-label="Take photo of vehicle"
+                          onClick={() => void (async () => {
+                            const file = await capturePhotoAsFile();
+                            if (file) {
+                              const reader = new FileReader();
+                              reader.onload = () => {
+                                const newVehs = [...formData.vehicles];
+                                newVehs[vIdx].vehicle_image = reader.result as string;
+                                setFormData({ ...formData, vehicles: newVehs });
+                              };
+                              reader.readAsDataURL(file);
+                            }
+                          })()}
+                          className="flex-1 text-center py-3 bg-slate-800 hover:bg-slate-900 text-white text-2xs font-bold uppercase tracking-widest rounded-xl transition-colors flex items-center justify-center gap-1.5"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          Camera
+                        </button>
                       </div>
                     </div>
                   </div>
